@@ -151,7 +151,8 @@ def _shortcut_tip() -> str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="ytmine", description="Sentence-mine Mandarin from YouTube videos into Anki."
+        prog="ytmine",
+        description="Sentence-mine Mandarin or Japanese from YouTube videos into Anki.",
     )
     parser.add_argument("--port", type=int, help=f"port to listen on (default {DEFAULT_PORT})")
     parser.add_argument("--no-browser", action="store_true", help="do not open a browser tab")

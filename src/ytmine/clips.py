@@ -79,3 +79,42 @@ def cut_clip(ffmpeg: str, source: Path, dest: Path, start: float, length: float)
             result.stderr.strip().splitlines()[-1] if result.stderr.strip() else "unknown error"
         )
         raise ClipError(f"ffmpeg could not cut the clip: {detail}")
+
+
+SHOT_WIDTH = 640  # pixels; the 360p source is never scaled up
+SUBTITLE_BAND = 0.22  # bottom share of the frame cut off to hide burned-in subtitles
+
+
+def frame_time(start: float, end: float) -> float:
+    """When to take a line's screenshot: a second in, or halfway through a shorter line."""
+    return start + min(1.0, max(0.0, end - start) / 2)
+
+
+def grab_frame(ffmpeg: str, source: Path, dest: Path, at: float, crop: bool = True) -> Path:
+    """Save one frame of `source` at `at` seconds next to `dest`, as WebP (or JPEG if this
+    ffmpeg has no WebP encoder). Returns the file written, whose suffix may differ from dest."""
+    filters = []
+    if crop:
+        filters.append(f"crop=iw:trunc(ih*{1 - SUBTITLE_BAND:.2f}/2)*2:0:0")
+    filters.append(f"scale='min({SHOT_WIDTH},iw)':-2")
+    base = [
+        ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+        "-ss", f"{max(0.0, at):.3f}", "-i", str(source),
+        "-frames:v", "1", "-an", "-vf", ",".join(filters), "-map_metadata", "-1",
+    ]  # fmt: skip
+    detail = "unknown error"
+    for suffix, codec in (
+        (".webp", ["-c:v", "libwebp", "-quality", "60"]),
+        (".jpg", ["-q:v", "5"]),
+    ):
+        out = dest.with_suffix(suffix)
+        try:
+            result = subprocess.run(base + codec + [str(out)], capture_output=True, text=True)
+        except OSError as exc:
+            raise ClipError(f"Could not run ffmpeg: {exc}") from exc
+        if result.returncode == 0 and out.is_file() and out.stat().st_size > 0:
+            return out
+        out.unlink(missing_ok=True)
+        if result.stderr.strip():
+            detail = result.stderr.strip().splitlines()[-1]
+    raise ClipError(f"ffmpeg could not save the screenshot: {detail}")

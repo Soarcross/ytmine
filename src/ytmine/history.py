@@ -25,6 +25,11 @@ def sentence_key(text: str) -> str:
     return "".join(ch for ch in text if unicodedata.category(ch)[0] in ("L", "N"))
 
 
+def card_key(text: str, lang: str) -> str:
+    """`sentence_key` per language: 学生 mined in Chinese is not a duplicate in Japanese."""
+    return sentence_key(text) if lang == "zh" else f"{lang}:{sentence_key(text)}"
+
+
 def needs_export(card: dict) -> bool:
     """True for a card Anki does not have in its current form."""
     exported = card.get("exported_at")
@@ -43,7 +48,7 @@ class History:
             self._count(card, 1)
 
     def _count(self, card: dict, delta: int) -> None:
-        key = sentence_key(card["sentence"])
+        key = card_key(card["sentence"], card.get("lang", "zh"))
         self._keys[key] = self._keys.get(key, 0) + delta
         if self._keys[key] <= 0:
             del self._keys[key]
@@ -96,14 +101,17 @@ class History:
             card = next((c for c in self._cards if c["id"] == card_id), None)
             return dict(card) if card else None
 
-    def has_sentence(self, text: str) -> bool:
+    def has_sentence(self, text: str, lang: str = "zh") -> bool:
         with self._lock:
-            return sentence_key(text) in self._keys
+            return card_key(text, lang) in self._keys
 
-    def find_by_sentence(self, text: str) -> dict | None:
-        key = sentence_key(text)
+    def find_by_sentence(self, text: str, lang: str = "zh") -> dict | None:
+        key = card_key(text, lang)
         with self._lock:
-            card = next((c for c in self._cards if sentence_key(c["sentence"]) == key), None)
+            card = next(
+                (c for c in self._cards if card_key(c["sentence"], c.get("lang", "zh")) == key),
+                None,
+            )
             return dict(card) if card else None
 
     # -- changes -----------------------------------------------------------
@@ -125,6 +133,15 @@ class History:
             self._count(card, 1)
             self._save()
             return dict(card)
+
+    def annotate(self, card_id: str, changes: dict) -> None:
+        """Store bookkeeping on a card (such as its Anki note id) without counting it as an
+        edit, so the card does not show up as changed since its export."""
+        with self._lock:
+            card = next((c for c in self._cards if c["id"] == card_id), None)
+            if card is not None:
+                card.update(changes)
+                self._save()
 
     def mark_exported(self, card_ids, when: float | None = None) -> None:
         """Note that these cards went into an export, without changing their modified time."""

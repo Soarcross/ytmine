@@ -72,3 +72,43 @@ def test_duplicate_index_follows_edits_and_deletes(tmp_path):
     assert history.has_sentence("我不忙。")
     history.delete("v_1000")
     assert not history.has_sentence("我不忙")
+
+
+def test_duplicates_are_checked_per_language(tmp_path):
+    history = History(tmp_path / "h.json")
+    history.add({"id": "a", "sentence": "学生です", "session_id": "s"})
+    history.add({"id": "b", "sentence": "学生です", "session_id": "s", "lang": "ja"})
+    assert history.has_sentence("学生です") and history.has_sentence("学生です", "ja")
+    history.delete("a")
+    assert not history.has_sentence("学生です") and history.has_sentence("学生です", "ja")
+    assert history.find_by_sentence("学生です", "ja")["id"] == "b"
+    assert history.find_by_sentence("学生です") is None
+
+
+def test_a_japanese_sentence_is_not_a_chinese_duplicate_and_the_reverse(tmp_path):
+    history = History(tmp_path / "h.json")
+    history.add({"id": "a", "sentence": "今日は天気がいい。", "session_id": "s", "lang": "ja"})
+    assert not history.has_sentence("今日は天気がいい")
+    assert history.has_sentence("今日は天気がいい", "ja")
+    assert history.has_sentence("今日は、天気が　いい！", "ja")  # spacing and punctuation
+    history.add({"id": "b", "sentence": "你好", "session_id": "s"})  # no lang: Chinese
+    assert history.has_sentence("你好") and not history.has_sentence("你好", "ja")
+
+
+def test_the_duplicate_index_is_rebuilt_per_language_on_load(tmp_path):
+    path = tmp_path / "h.json"
+    first = History(path)
+    first.add({"id": "a", "sentence": "学生", "session_id": "s", "lang": "ja"})
+    first.add({"id": "b", "sentence": "学生", "session_id": "s"})
+    again = History(path)
+    assert again.has_sentence("学生") and again.has_sentence("学生", "ja")
+    again.update("a", {"sentence": "先生"})
+    assert not again.has_sentence("学生", "ja") and again.has_sentence("先生", "ja")
+    assert again.has_sentence("学生")
+
+
+def test_card_key_does_not_change_chinese_keys():
+    from ytmine.history import card_key
+
+    assert card_key("你好，世界！", "zh") == sentence_key("你好，世界！")
+    assert card_key("你好", "ja") == "ja:" + sentence_key("你好")

@@ -39,10 +39,28 @@ class FetchError(Exception):
         self.code = code  # machine-readable reason, e.g. "not_chinese"
 
 
+# "Not in a language the user mines." The value is from when that was only Chinese, and stays
+# because the browser extension hides its banner on it.
 NOT_CHINESE = "not_chinese"
+DOWNLOAD_ATTEMPTS = 4
 
-# Video languages (YouTube metadata) that count as Chinese content.
-CHINESE_LANGUAGES = ("zh", "cmn", "yue")
+
+class Spoken(NamedTuple):
+    """How YouTube labels a language that ytmine can mine."""
+
+    name: str
+    codes: tuple[str, ...]  # video languages that count as this one, the subtitle prefix first
+    manual: tuple[str, ...]  # subtitle preferences, best first
+    auto: tuple[str, ...]
+
+
+SPOKEN = {
+    "zh": Spoken("Chinese", ("zh", "cmn", "yue"), ZH_MANUAL, ZH_AUTO),
+    "ja": Spoken("Japanese", ("ja",), ("ja", "ja-JP"), ("ja-orig", "ja")),
+}
+_KANA_RE = re.compile(r"[ぁ-ゖァ-ヺ]")
+_SAYS_JAPANESE_RE = re.compile(r"\b(japanese|nihongo)\b|日本語", re.I)
+_SAYS_CHINESE_RE = re.compile(r"\b(chinese|mandarin|putonghua)\b|中文|汉语|漢語|普通话|國語", re.I)
 
 
 class Track(NamedTuple):
@@ -59,11 +77,12 @@ class VideoData:
     video_id: str
     title: str
     duration: float | None
-    zh_vtt: str
-    zh_source: str
+    target_vtt: str  # subtitles in the language being learned
+    target_source: str
     en_vtt: str | None = None
     en_source: str | None = None
     channel: str = ""  # uploader name, used for tags and optional subdecks
+    lang: str = "zh"
 
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -121,48 +140,84 @@ def choose_track(
     return None
 
 
-def _is_chinese_code(code: str) -> bool:
-    return code.lower().split("-")[0] in CHINESE_LANGUAGES
+def _language_of_code(code: str) -> str | None:
+    """ "zh" or "ja" for a YouTube language code such as "zh-Hant", "cmn" or "ja"."""
+    base = code.lower().split("-")[0]
+    return next((lang for lang, rules in SPOKEN.items() if base in rules.codes), None)
 
 
-def chinese_track(info: dict) -> Track:
-    """The Chinese track to use, or a `not_chinese` FetchError if this is not Chinese content.
+def _guess_from_title(info: dict) -> str | None:
+    """The spoken language a title gives away, for videos whose language is not set.
+
+    Chinese titles do not use kana. Lesson videos name the language they teach, often in
+    English. A title that points both ways says nothing.
+    """
+    title = info.get("title") or ""
+    japanese = bool(_KANA_RE.search(title) or _SAYS_JAPANESE_RE.search(title))
+    chinese = bool(_SAYS_CHINESE_RE.search(title))
+    if japanese == chinese:
+        return None
+    return "ja" if japanese else "zh"
+
+
+def _names(languages) -> str:
+    return " or ".join(SPOKEN[lang].name for lang in languages)
+
+
+def spoken_track(info: dict, languages: tuple[str, ...] | list[str] = ("zh",)) -> tuple[str, Track]:
+    """(language, subtitle track) for a video in one of `languages`, or a FetchError with the
+    code `not_chinese` if it is in none of them.
 
     yt-dlp's `info` gives three hints. `language` is the video language the uploader set
     (often missing). `automatic_captions` lists YouTube's speech recognition as `<lang>-orig`
     plus machine translations of it (or of a manual track) into every language. So English
-    videos usually "have" zh-Hans auto-captions, which are only a translation of the English.
-    Auto-captions count as Chinese only when the recognised speech is Chinese, or when there is
-    nothing a translation could have come from.
+    videos usually "have" zh-Hans and ja auto-captions, which are only a translation of the
+    English. Auto-captions count only when the recognised speech is in that language, or when
+    there is nothing a translation could have come from.
     """
-    language = info.get("language") or ""
-    if language and not _is_chinese_code(language):
-        raise FetchError(
-            f"This video is not in Chinese (YouTube lists its language as '{language}').",
-            "ytmine works with videos spoken in Chinese.",
-            status=422,
-            code=NOT_CHINESE,
-        )
+    declared = info.get("language") or ""
+    if declared:
+        spoken_in = _language_of_code(declared)
+        if spoken_in not in languages:
+            raise FetchError(
+                f"This video is not in {_names(languages)} "
+                f"(YouTube lists its language as '{declared}').",
+                f"ytmine is set up for videos spoken in {_names(languages)}. "
+                "You can change the languages in Settings.",
+                status=422,
+                code=NOT_CHINESE,
+            )
+        languages = (spoken_in,)
     manual = {k: v for k, v in (info.get("subtitles") or {}).items() if v and k != "live_chat"}
     auto = {k: v for k, v in (info.get("automatic_captions") or {}).items() if v}
-
-    track = choose_track(manual, {}, ZH_MANUAL, ZH_AUTO, "zh")
-    if track:
-        return track
-    spoken = [k[: -len("-orig")] for k in auto if k.endswith("-orig")]
-    if spoken:
-        translated = not any(_is_chinese_code(k) for k in spoken)
-    else:
-        translated = bool(manual)  # auto zh with no speech track was translated from a manual one
-    track = choose_track({}, auto, ZH_MANUAL, ZH_AUTO, "zh")
-    if track and not translated:
-        return track
-    dropped = track is not None
+    heard = {_language_of_code(k[: -len("-orig")]) for k in auto if k.endswith("-orig")}
+    # Without a declared language, a Japanese video with Chinese subtitles (or the other way
+    # round) must not pass for a Chinese one. Go by the recognised speech, then by the title.
+    guess = None if declared or heard & set(SPOKEN) else _guess_from_title(info)
+    ordered = [lang for lang in languages if guess in (None, lang)]
+    ordered.sort(key=lambda lang: lang not in heard)
+    for lang in ordered:
+        rules = SPOKEN[lang]
+        if track := choose_track(manual, {}, rules.manual, rules.auto, rules.codes[0]):
+            return lang, track
+    dropped = False
+    for lang in ordered:
+        rules = SPOKEN[lang]
+        track = choose_track({}, auto, rules.manual, rules.auto, rules.codes[0])
+        # Without a speech track, captions next to a manual track were translated from it.
+        translated = lang not in heard if heard else bool(manual)
+        if track and not translated:
+            return lang, track
+        dropped = dropped or track is not None
     raise FetchError(
-        "This video has no Chinese subtitles or auto-captions.",
+        f"This video has no {_names(languages)} subtitles or auto-captions.",
         "If you can see subtitles in the picture, they are burned into the video and "
         "ytmine cannot read them. Try a video with a CC (closed captions) track."
-        + (" YouTube's machine-translated Chinese captions are not used." if dropped else ""),
+        + (
+            f" YouTube's machine-translated {_names(languages)} captions are not used."
+            if dropped
+            else ""
+        ),
         status=422,
         code=NOT_CHINESE,
     )
@@ -201,15 +256,15 @@ def video_info(video_id: str) -> dict:
     return info
 
 
-def probe_video(url: str) -> bool:
-    """True if the video is Chinese content ytmine can load. Raises FetchError on other problems."""
+def probe_video(url: str, languages=("zh",)) -> str | None:
+    """Which of `languages` the video is in and can be loaded for, or None. Raises FetchError on
+    other problems."""
     try:
-        chinese_track(video_info(parse_video_id(url)))
+        return spoken_track(video_info(parse_video_id(url)), languages)[0]
     except FetchError as exc:
         if exc.code == NOT_CHINESE:
-            return False
+            return None
         raise
-    return True
 
 
 def _wrap_download_error(exc: Exception) -> FetchError:
@@ -241,8 +296,8 @@ def _find_subtitle_file(directory: Path, video_id: str, lang: str) -> Path:
     )
 
 
-def fetch_video(url: str, cache_dir: Path) -> VideoData:
-    """Fetch video info plus Chinese (and, if present, English) subtitles."""
+def fetch_video(url: str, cache_dir: Path, languages=("zh",)) -> VideoData:
+    """Fetch video info plus the subtitles in one of `languages` (and, if present, English)."""
     video_id = parse_video_id(url)
     page = watch_url(video_id)
     work_dir = cache_dir / video_id
@@ -256,14 +311,14 @@ def fetch_video(url: str, cache_dir: Path) -> VideoData:
 
     info = video_info(video_id)
     manual, auto = info.get("subtitles") or {}, info.get("automatic_captions") or {}
-    zh = chinese_track(info)
+    lang, spoken = spoken_track(info, languages)
     en = choose_track(manual, auto, EN_MANUAL, EN_AUTO, "en")
 
     options = _base_options() | {
         "skip_download": True,
         "writesubtitles": True,
         "writeautomaticsub": True,
-        "subtitleslangs": [zh.lang] + ([en.lang] if en else []),
+        "subtitleslangs": [spoken.lang] + ([en.lang] if en else []),
         "subtitlesformat": "vtt",
         "outtmpl": str(work_dir / "%(id)s.%(ext)s"),
     }
@@ -271,9 +326,13 @@ def fetch_video(url: str, cache_dir: Path) -> VideoData:
         with yt_dlp.YoutubeDL(options) as ydl:
             ydl.extract_info(page, download=True)
     except (DownloadError, ExtractorError) as exc:
-        raise _wrap_download_error(exc) from exc
+        # YouTube often refuses the (optional) English track after sending the main one.
+        try:
+            _find_subtitle_file(work_dir, video_id, spoken.lang)
+        except FetchError:
+            raise _wrap_download_error(exc) from exc
 
-    zh_text = _find_subtitle_file(work_dir, video_id, zh.lang).read_text(encoding="utf-8")
+    text = _find_subtitle_file(work_dir, video_id, spoken.lang).read_text(encoding="utf-8")
     en_text = None
     if en:
         try:
@@ -285,12 +344,30 @@ def fetch_video(url: str, cache_dir: Path) -> VideoData:
         video_id=video_id,
         title=info.get("title") or video_id,
         duration=info.get("duration"),
-        zh_vtt=zh_text,
-        zh_source=zh.label,
+        target_vtt=text,
+        target_source=spoken.label,
         en_vtt=en_text,
         en_source=en.label if en else None,
         channel=str(info.get("channel") or info.get("uploader") or ""),
+        lang=lang,
     )
+
+
+def _download_stream(video_id: str, options: dict) -> None:
+    """Download one stream. YouTube answers some downloads with a 403 at random, and a new
+    request gets a new address that usually works, so that error is tried again."""
+    import yt_dlp
+    from yt_dlp.utils import DownloadError, ExtractorError
+
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with yt_dlp.YoutubeDL(options) as ydl:
+                ydl.extract_info(watch_url(video_id), download=True)
+            return
+        except (DownloadError, ExtractorError) as exc:
+            if attempt == DOWNLOAD_ATTEMPTS or "403" not in str(exc):
+                raise _wrap_download_error(exc) from exc
+            time.sleep(attempt)
 
 
 def download_audio(video_id: str, cache_dir: Path) -> Path:
@@ -305,20 +382,39 @@ def download_audio(video_id: str, cache_dir: Path) -> Path:
     if (found := existing()) is not None:
         return found
 
-    import yt_dlp
-    from yt_dlp.utils import DownloadError, ExtractorError
-
     options = _base_options() | {
         # m4a first: it plays in every browser, including Safari, when the
         # YouTube player is blocked and ytmine plays this file itself.
         "format": "bestaudio[ext=m4a]/bestaudio/best",
         "outtmpl": str(work_dir / "audio.%(ext)s"),
     }
-    try:
-        with yt_dlp.YoutubeDL(options) as ydl:
-            ydl.extract_info(watch_url(video_id), download=True)
-    except (DownloadError, ExtractorError) as exc:
-        raise _wrap_download_error(exc) from exc
+    _download_stream(video_id, options)
     if (found := existing()) is None:
         raise FetchError("yt-dlp finished but no audio file was saved.", UPDATE_HINT)
+    return found
+
+
+def download_video(video_id: str, cache_dir: Path) -> Path:
+    """Download a small video-only stream (360p at most) for screenshots, and return its path.
+
+    Talking-head videos come to a few MB at this size (about 0.4 MB a minute for a 21-minute
+    test video); busier videos are larger.
+    """
+    work_dir = cache_dir / video_id
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    def existing() -> Path | None:
+        files = [p for p in work_dir.glob("video.*") if p.suffix not in (".part", ".ytdl")]
+        return files[0] if files else None
+
+    if (found := existing()) is not None:
+        return found
+
+    options = _base_options() | {
+        "format": "bv*[height<=360][ext=mp4]/bv*[height<=360]/wv*",
+        "outtmpl": str(work_dir / "video.%(ext)s"),
+    }
+    _download_stream(video_id, options)
+    if (found := existing()) is None:
+        raise FetchError("yt-dlp finished but no video file was saved.", UPDATE_HINT)
     return found

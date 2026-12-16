@@ -13,10 +13,11 @@ function say(text, ok) {
 }
 const scope = () => ($("all").checked ? "all" : "new");
 
-function button(label, onClick, disabled = false) {
+function button(label, onClick, disabled = false, name = null) {
   const b = document.createElement("button");
   b.type = "button";
   b.textContent = label;
+  if (name) { b.setAttribute("aria-label", name); b.title = name; }
   b.disabled = disabled;
   b.addEventListener("click", onClick);
   return b;
@@ -35,6 +36,7 @@ async function refresh() {
 
 function render() {
   $("count").textContent = cards.length;
+  $("empty").hidden = cards.length > 0 || $("message").className === "bad";
   const list = $("cards");
   list.textContent = "";
   for (const card of cards) {
@@ -44,10 +46,32 @@ function render() {
   }
 }
 
+const READING_NAMES = { zh: "Pinyin", ja: "Furigana" };
+
+// Anki furigana notation (" 昨日[きのう]は 何[なに]も") as ruby nodes. Built with DOM nodes only.
+function rubyFromNotation(text) {
+  const frag = document.createDocumentFragment();
+  const pattern = / ?([^\s\[\]]+)\[([^\]]*)\]/g;
+  let last = 0, m;
+  while ((m = pattern.exec(text || ""))) {
+    if (m.index > last) frag.append(text.slice(last, m.index));
+    const ruby = document.createElement("ruby");
+    const rt = document.createElement("rt");
+    rt.textContent = m[2];
+    ruby.append(m[1], rt);
+    frag.append(ruby);
+    last = pattern.lastIndex;
+  }
+  if (last < (text || "").length) frag.append(text.slice(last));
+  return frag;
+}
+
 function view(card) {
+  const lang = card.lang || "zh";
   const box = document.createElement("div");
   const zh = document.createElement("div");
   zh.className = "zh";
+  zh.lang = lang;
   if (card.parts) {
     const mark = document.createElement("mark");
     mark.textContent = card.parts.target;
@@ -57,14 +81,16 @@ function view(card) {
   }
   const py = document.createElement("div");
   py.className = "py";
-  py.textContent = card.pinyin || "";
+  py.lang = lang;
+  if (lang === "ja") py.append(rubyFromNotation(card.pinyin));
+  else py.textContent = card.pinyin || "";
   const en = document.createElement("div");
   en.className = "en";
   en.textContent = card.english || "";
   const btns = document.createElement("div");
   btns.className = "btns";
   btns.append(
-    button("▶", () => play(card), !card.audio_url),
+    button("▶", () => play(card), !card.audio_url, "Play clip"),
     button("Edit", () => { editingId = card.id; render(); }),
     button("Delete", () => remove(card)),
   );
@@ -75,12 +101,13 @@ function view(card) {
 function editForm(card) {
   const form = document.createElement("form");
   const inputs = {};
-  for (const [key, label] of [["sentence", "Sentence"], ["target", "Word (optional)"], ["pinyin", "Pinyin"], ["english", "English"]]) {
+  for (const [key, label] of [["sentence", "Sentence"], ["target", "Word (optional)"], ["pinyin", READING_NAMES[card.lang || "zh"] || "Reading"], ["english", "English"]]) {
     const wrap = document.createElement("label");
     wrap.textContent = label;
     const input = document.createElement("input");
     input.type = "text";
     input.value = card[key] || "";
+    if (key !== "english") input.lang = card.lang || "zh";
     wrap.appendChild(input);
     form.appendChild(wrap);
     inputs[key] = input;
@@ -134,10 +161,25 @@ $("download").addEventListener("click", async () => {
   refresh();
 });
 
+// What Send to Anki did: notes imported from ytmine's own file, notes added to the user's own
+// note type, or both.
+function sendMessage(r) {
+  const parts = [];
+  const notes = (n) => `${n} note${n === 1 ? "" : "s"}`;
+  if (r.imported !== undefined) parts.push(`${notes(r.imported)} imported (ones Anki already had were updated)`);
+  if (r.added !== undefined || r.updated !== undefined || r.skipped !== undefined) {
+    const bits = [`${r.added || 0} added`, `${r.updated || 0} updated`];
+    if (r.skipped) bits.push(`${r.skipped} skipped (already there)`);
+    parts.push(`${bits.join(", ")} in your own note type`);
+  }
+  if (!parts.length && r.notes !== undefined) parts.push(`${notes(r.notes)} imported (ones Anki already had were updated)`);
+  return `Anki: ${parts.join("; ") || "nothing to send"}.`;
+}
+
 $("anki").addEventListener("click", async () => {
   try {
     const r = await ytmJson("/api/anki/send", { method: "POST", body: { scope: scope() } });
-    say(`Anki imported ${r.notes} note${r.notes === 1 ? "" : "s"}. Notes it already had were updated.`, true);
+    say(sendMessage(r), true);
     refresh();
   } catch (e) { say(e.message, false); }
 });

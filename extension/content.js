@@ -80,7 +80,7 @@
     const root = await waitFor(getRoot, 15000);
     if (!root || mySeq !== seq) return;
 
-    const s = { id, root, lines: [], starts: [], currentIdx: -1, selectedIdx: null, lastChangeAt: -Infinity,
+    const s = { id, root, lang: "zh", lines: [], starts: [], currentIdx: -1, selectedIdx: null, lastChangeAt: -Infinity,
       span: null, vocab: { mined: new Set(), known: new Set() }, ourAction: 0, listeners: [] };
     session = s;
     settings = await ytmGetSettings();
@@ -91,6 +91,7 @@
     const probe = await ytmRequest("/api/probe", { method: "POST", body: { url } });
     if (mySeq !== seq) return;
     if (probe.ok && probe.data && probe.data.chinese === false) return;
+    if (showSetupCode(s, probe, mySeq)) return;
     // Any other answer (Chinese, an old server without /api/probe, an error) goes on to load,
     // which reports real problems such as ytmine not running.
 
@@ -98,6 +99,7 @@
     const reply = await ytmRequest("/api/load", { method: "POST", body: { url } });
     if (mySeq !== seq) return;
     if (!reply.ok && reply.data && reply.data.code === "not_chinese") { hideStatus(s); return; }
+    if (showSetupCode(s, reply, mySeq)) return;
     if (!reply.ok) {
       const message = ytmProblem(reply) || (reply.data && reply.data.error) || "ytmine could not load this video.";
       showStatus(s, `ytmine: ${message}`, { retry: true, openYtmine: ytmNeedsPairing(reply) });
@@ -106,8 +108,30 @@
     }
     const data = reply.data;
     s.lines = data.lines;
+    s.lang = data.lang || "zh";
     s.starts = data.lines.map((l) => l.start);
     mount(s, data);
+  }
+
+  /** Banners for "no language chosen yet" and "word data still downloading". True if one was shown. */
+  function showSetupCode(s, reply, mySeq) {
+    const code = !reply.ok && reply.data && reply.data.code;
+    if (code === "setup_needed") {
+      showStatus(s, "ytmine: choose the language you are learning first. Open ytmine and answer the question that appears.", { openYtmine: true });
+      // Once the choice is made the page's storage does not change, so offer a retry as well.
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "Try again";
+      retry.addEventListener("click", () => { seq++; stop(); start(); });
+      s.statusEl.appendChild(retry);
+      return true;
+    }
+    if (code === "loading_data") {
+      const hint = reply.data.hint || reply.data.error || "ytmine is still downloading its word data.";
+      showStatus(s, `ytmine: ${hint}`, { retry: true });
+      return true;
+    }
+    return false;
   }
 
   /** Once the extension pairs itself (from the ytmine page), load this video again. */
@@ -149,13 +173,15 @@
       root: s.root,
       options: settings.overlay,
       autoSource: /auto/i.test(data.zh_source),
+      lang: data.lang || "zh",
       currentIndex: () => (isAd(s) ? -1 : s.currentIdx),
       getRange: () => s.span,
       getTime: () => (video() ? video().currentTime : null),
       isPlaying: () => (video() ? !video().paused : null),
       pause: () => { ours(); video() && video().pause(); },
       play: () => { ours(); video() && video().play().catch(() => {}); },
-      lookup: (q) => ytmJson(`/api/lookup?q=${encodeURIComponent(q)}`),
+      lookup: (q, base) => ytmJson(
+        `/api/lookup?q=${encodeURIComponent(q)}${base ? `&base=${encodeURIComponent(base)}` : ""}&lang=${s.lang}`),
       mine: async ({ from, to, target }) => {
         const card = await mineRange(s, { from, to }, target);
         return card ? { card } : { duplicate: true };
@@ -163,11 +189,18 @@
       extend: () => extendSpan(s, s.span ? s.span.from : s.currentIdx),
       fixLine: (i, text) => ytmJson(`/api/lines/${i}`, { method: "PATCH", body: { text, video_id: s.id } }),
       onLineFixed: (i, line) => { s.lines[i] = line; },
-      setKnown: async (text, known) => {
-        const v = await ytmJson("/api/known", { method: "POST", body: { word: text, known } });
+      setKnown: async (text, known, base) => {
+        const body = { word: text, known, lang: s.lang };
+        if (base) body.base = base;
+        const v = await ytmJson("/api/known", { method: "POST", body });
         s.vocab = { mined: new Set(v.mined), known: new Set(v.known) };
       },
-      getStatus: (text) => (s.vocab.known.has(text) ? "known" : s.vocab.mined.has(text) ? "mined" : "new"),
+      getStatus: (text, base) => {
+        const forms = base && base !== text ? [text, base] : [text];
+        if (forms.some((f) => s.vocab.known.has(f))) return "known";
+        if (forms.some((f) => s.vocab.mined.has(f))) return "mined";
+        return "new";
+      },
       onOptions: (o) => {
         settings.overlay = o;
         YTM_API.storage.local.set({ overlay: o });
@@ -220,7 +253,7 @@
 
   async function refreshVocab(s) {
     try {
-      const v = await ytmJson("/api/vocab");
+      const v = await ytmJson(`/api/vocab?lang=${s.lang}`);
       if (session !== s) return;
       s.vocab = { mined: new Set(v.mined), known: new Set(v.known) };
       s.overlay.refresh();

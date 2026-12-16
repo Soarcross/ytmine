@@ -22,7 +22,9 @@ def make_client(tmp_path, fixture_text, *, with_dictionary):
         cache_file = settings.cache_dir / "cedict" / "cedict.sqlite"
         build_database(fixture_text("cedict_mini.txt"), cache_file)
     services = Services(
-        fetch_video=lambda url, cache: VideoData("abcdefghijk", "T", 60.0, ZH, "manual (zh-Hans)"),
+        fetch_video=lambda url, cache, languages: VideoData(
+            "abcdefghijk", "T", 60.0, ZH, "manual (zh-Hans)"
+        ),
         download_audio=lambda vid, cache: tmp_path / "none",
         find_ffmpeg=lambda: None,
     )
@@ -45,6 +47,7 @@ def test_lookup_returns_entry_fields(client):
         "reading": "xué xí",
         "definitions": ["to study; to learn"],
         "kind": "word",
+        "source": "",
     }
     assert data["dictionary"]["state"] == "ready"
 

@@ -16,8 +16,15 @@
       <input id="url" type="text" placeholder="Paste a YouTube URL" autocomplete="off" required>
       <button id="load-btn" type="submit">Load</button>
     </form>
-    <label class="toggle"><input type="checkbox" id="pinyin-toggle"> Pinyin</label>
-    <button id="quit-btn" type="button" title="Stop the ytmine program. Your cards are already saved.">Quit ytmine</button>
+    <label class="toggle" id="pinyin-label" title="Show pinyin above the words, on the video and in the transcript"><input type="checkbox" id="pinyin-toggle"> <span id="reading-name">Pinyin</span></label>
+    <details id="menu">
+      <summary aria-label="More" title="More">⋯</summary>
+      <div class="menu-list">
+        <button type="button" id="menu-settings">Settings</button>
+        <button type="button" id="menu-shortcuts">Keyboard shortcuts</button>
+        <button id="quit-btn" type="button" title="Stop the ytmine program. Your cards are already saved.">Quit ytmine</button>
+      </div>
+    </details>
   </header>
 
   <div id="banner" hidden></div>
@@ -34,60 +41,218 @@
         </div>
         <div id="overlay-root"></div>
       </div>
-      <div id="status">Paste a YouTube video that has Chinese subtitles, then press Load.</div>
+      <div id="status"></div>
 
       <section id="cards-panel">
         <div class="panel-head">
-          <h2>Mined cards <span id="card-count">0</span></h2>
-          <label class="toggle small"><input type="checkbox" id="all-sessions"> include cards already exported</label>
+          <h2>New cards <span id="card-count">0</span></h2>
+          <button type="button" class="link" id="panel-settings">Card settings</button>
         </div>
         <div class="actions">
-          <button id="export-btn">Download .apkg</button>
-          <button id="anki-btn">Send to Anki</button>
+          <button id="anki-btn" class="primary" title="Anki must be running with the AnkiConnect add-on">Send to Anki</button>
+          <button id="export-btn" title="Saves an .apkg file. Open it with Anki to import the cards.">Download file</button>
+          <label class="toggle small" title="Cards Anki already has are updated, not copied"><input type="checkbox" id="all-sessions"> also cards Anki already has</label>
         </div>
-        <details id="settings">
-          <summary>Card settings</summary>
-          <label class="toggle small"><input type="checkbox" id="set-listening"> Sentence: listening card</label>
-          <label class="toggle small"><input type="checkbox" id="set-reading"> Sentence: reading card</label>
-          <label class="toggle small"><input type="checkbox" id="set-recognition"> Vocab: recognition card</label>
-          <label class="toggle small"><input type="checkbox" id="set-production"> Vocab: production card</label>
-          <label class="toggle small">Subdecks for sentences
-            <select id="set-split">
-              <option value="none">one deck</option>
-              <option value="channel">split by channel</option>
-              <option value="video">split by video</option>
-            </select>
-          </label>
-        </details>
-        <details id="extension-panel">
-          <summary>Browser extension <span id="ext-state"></span></summary>
-          <p id="ext-help">The ytmine extension for youtube.com connects by itself when this page is open.
-            If it says it is not connected, reload this page. If that does not help, copy the pairing token
-            and paste it in the extension's options, under Manual setup.</p>
-          <button id="copy-token" type="button">Copy pairing token</button>
-        </details>
+        <p id="cards-empty" class="hint">No new cards yet. Click a line in the transcript and press <kbd>M</kbd>, or click a word on the video.</p>
         <ul id="cards"></ul>
       </section>
     </section>
 
     <section id="transcript-wrap">
       <div id="transcript" tabindex="-1">
-        <p class="empty">The transcript will appear here.</p>
+        <div class="empty">
+          <p>Mine sentences from a YouTube video:</p>
+          <ol>
+            <li>Paste the link of a video with Chinese or Japanese subtitles at the top.</li>
+            <li>Press <strong>Load</strong>. The transcript appears here.</li>
+            <li>Click a line, or a word on the video, and press <kbd>M</kbd> to make a card.</li>
+            <li>Press <strong>Send to Anki</strong> when you are done.</li>
+          </ol>
+        </div>
       </div>
       <button id="resume-scroll" hidden>Resume auto-scroll</button>
     </section>
   </main>
 
   <footer>
-    <kbd>M</kbd> mine &nbsp; <kbd>R</kbd> replay &nbsp; <kbd>Space</kbd> play/pause &nbsp;
-    <kbd>←</kbd> <kbd>→</kbd> previous/next line &nbsp; <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> add lines to the card &nbsp;
-    <kbd>F</kbd> fullscreen &nbsp;
-    click a line to seek, click a word to blank it &nbsp;|&nbsp;
-    on the video captions: hover a word for its dictionary entry, click it to mine, Shift+click to add the next line
+    <kbd>M</kbd> mine · <kbd>R</kbd> replay · <kbd>Space</kbd> play/pause · <kbd>←</kbd> <kbd>→</kbd> lines ·
+    <button type="button" class="link" id="footer-shortcuts">All shortcuts</button>
   </footer>
+
+  <dialog id="settings-dialog">
+    <div class="dlg-head">
+      <h2>Settings</h2>
+      <form method="dialog"><button aria-label="Close">✕</button></form>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button type="button" role="tab" data-tab="cards" aria-selected="true">Cards</button>
+      <button type="button" role="tab" data-tab="pictures" aria-selected="false">Screenshots</button>
+      <button type="button" role="tab" data-tab="meanings" aria-selected="false">Meanings</button>
+      <button type="button" role="tab" data-tab="languages" aria-selected="false">Languages</button>
+      <button type="button" role="tab" data-tab="dictionaries" aria-selected="false">Dictionaries</button>
+      <button type="button" role="tab" data-tab="anki" aria-selected="false">Anki</button>
+    </nav>
+
+    <section data-panel="cards">
+      <p class="hint">Each mined sentence can make these cards in Anki. Changes apply to your next export.</p>
+      <label class="check"><input type="checkbox" id="set-cloze"> <span><b>Cloze</b>: the sentence with the word blanked and a short hint; say the word. Audio, reading and meaning on the back.</span></label>
+      <div class="sub" id="cloze-options">
+        <label class="row">Layout
+          <select id="set-cloze-layout">
+            <option value="single">one card per sentence</option>
+            <option value="multi">one card per word, all its sentences blanked together</option>
+          </select>
+        </label>
+        <label class="row" id="cloze-max-wrap">Sentences per card <input type="number" id="set-cloze-max" min="1" max="12" step="1"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="set-listening"> <span><b>Listening</b>: hear the clip, fill in the blank</span></label>
+      <label class="check"><input type="checkbox" id="set-reading"> <span><b>Reading</b>: read the sentence, recall the meaning</span></label>
+      <label class="check"><input type="checkbox" id="set-recognition"> <span><b>Word to meaning</b> (one card per word)</span></label>
+      <label class="check"><input type="checkbox" id="set-production"> <span><b>Meaning to word</b> (one card per word)</span></label>
+      <label class="row">Sentence decks
+        <select id="set-split">
+          <option value="none">all in one deck</option>
+          <option value="channel">one deck per channel</option>
+          <option value="video">one deck per video</option>
+        </select>
+      </label>
+      <details id="helper">
+        <summary>Not sure? Help me choose</summary>
+        <div id="quiz">
+          <label class="row">What do you want to practise most?
+            <select id="quiz-goal">
+              <option value="speak">saying words myself</option>
+              <option value="listen">understanding speech</option>
+              <option value="read">reading the written language</option>
+              <option value="words">learning single words</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="quiz-picture"> <span>I want a picture from the video for context</span></label>
+          <label class="check"><input type="checkbox" id="quiz-few"> <span>I want as few cards as possible</span></label>
+          <button type="button" id="quiz-go">Suggest settings</button>
+        </div>
+        <div id="describe">
+          <label class="col">Or describe the card you want (uses your AI provider)
+            <textarea id="describe-text" rows="3" placeholder="e.g. A picture and the sentence with the word missing; I say it out loud. Audio and meaning on the back."></textarea>
+          </label>
+          <button type="button" id="describe-go">Ask the AI</button>
+        </div>
+        <div id="suggestion" hidden>
+          <p id="suggestion-text"></p>
+          <button type="button" class="primary" id="suggestion-apply">Use these settings</button>
+        </div>
+      </details>
+    </section>
+
+    <section data-panel="pictures" hidden>
+      <label class="check"><input type="checkbox" id="set-shots"> <span><b>Add a screenshot</b> from the video to each new card. ytmine downloads a small copy of the video (360p, no sound; a few MB for most videos).</span></label>
+      <label class="check"><input type="checkbox" id="set-shot-crop"> <span>Cut off the bottom of the picture, so subtitles burned into the video do not give the answer away</span></label>
+      <p class="hint">The two caption lines before and one line after the mined sentence are always saved. Cloze cards show them around the blank.</p>
+    </section>
+
+    <section data-panel="meanings" hidden>
+      <p class="hint">The dictionary lists every meaning of a word. An AI can pick the one that fits your sentence, the right reading (for example 行 or 了 in Chinese), and the hint for the blank. It is off unless you set it up. The sentence and word are sent to the provider you choose; a model on this computer (Ollama, LM Studio) keeps them here.</p>
+      <label class="check"><input type="checkbox" id="ai-enabled"> <span><b>Use an AI to pick meanings</b></span></label>
+      <label class="row">Provider <select id="ai-provider"></select></label>
+      <label class="row">Address <input type="text" id="ai-url" placeholder="https://…"></label>
+      <label class="row">Model <input type="text" id="ai-model" placeholder="model name"></label>
+      <label class="row" id="ai-key-row">API key <input type="password" id="ai-key" autocomplete="off" placeholder="paste your key"></label>
+      <p class="hint" id="ai-key-note"></p>
+      <div class="actions">
+        <button type="button" class="primary" id="ai-save">Save</button>
+        <button type="button" id="ai-test">Test</button>
+        <span id="ai-result" class="hint"></span>
+      </div>
+      <details>
+        <summary>Which model should I use?</summary>
+        <p class="hint">Any small cloud model costs well under a dollar per 1,000 cards: a small OpenAI, Gemini, DeepSeek, Qwen or Claude Haiku model. OpenRouter lets you try many with one key. On your own computer with Ollama: <code>qwen3:4b</code> with 8 GB of memory, <code>qwen3:8b</code> with 16 GB or a graphics card with 8 GB, <code>qwen3:14b</code> with 12 GB of graphics memory. Model names change, so check your provider's list.</p>
+      </details>
+    </section>
+
+    <section data-panel="languages" hidden>
+      <p class="hint">Pick the languages you mine. Each one has its own word data, dictionaries and cards. Turning one off keeps your cards and downloads.</p>
+      <div id="lang-boxes"></div>
+    </section>
+
+    <section data-panel="dictionaries" hidden>
+      <p class="hint">Dictionaries are grouped by language. You can also import your own in Yomitan's format (a .zip with index.json and term_bank files). Words found in them are listed first.</p>
+      <div id="dict-groups"></div>
+      <div class="actions">
+        <button type="button" id="dict-local">Look in my Downloads folder</button>
+        <span id="dict-local-note" class="hint"></span>
+      </div>
+      <ul id="dict-local-list"></ul>
+      <label class="row">Import a .zip <input type="file" id="dict-file" accept=".zip"></label>
+      <label class="row" id="dict-file-lang-row" hidden>It is for <select id="dict-file-lang"></select></label>
+    </section>
+
+    <section data-panel="anki" hidden>
+      <p class="hint">Send to Anki normally adds ytmine's own note types (the same file as Download file). You can send into a note type you already have in Anki instead.</p>
+      <div id="deck-names"></div>
+      <label class="row" id="own-lang-row" hidden>Settings for <select id="own-lang"></select></label>
+      <label class="check"><input type="checkbox" id="own-enabled"> <span><b>Send into my own note type</b> (Anki must be running with AnkiConnect)</span></label>
+      <div id="own-setup">
+        <button type="button" id="own-load">Load my note types from Anki</button>
+        <label class="row">Note type <select id="own-model"></select></label>
+        <label class="row">Deck <select id="own-deck"></select></label>
+        <table id="own-fields"></table>
+        <details><summary>What can go in a field</summary><dl id="own-markers"></dl></details>
+        <button type="button" class="primary" id="own-save">Save</button>
+      </div>
+      <h3>Browser extension <span id="ext-state"></span></h3>
+      <p id="ext-help" class="hint">The ytmine extension for youtube.com connects by itself when this page is open.
+        If it says it is not connected, reload this page. If that does not help, copy the pairing token
+        and paste it in the extension's options, under Manual setup.</p>
+      <button id="copy-token" type="button">Copy pairing token</button>
+    </section>
+  </dialog>
+
+  <dialog id="setup-dialog">
+    <h2>What do you want to learn?</h2>
+    <div id="setup-step-pick">
+      <p class="hint">ytmine only downloads data for the languages you tick. You can change this later in Settings.</p>
+      <div id="setup-langs"></div>
+      <div id="setup-downloads"></div>
+      <p id="setup-total" class="hint"></p>
+      <div class="actions">
+        <button type="button" id="setup-local">I already have Yomitan dictionaries</button>
+        <span class="hint">You can also import a .zip any time in Settings, under Dictionaries.</span>
+      </div>
+      <p id="setup-local-note" class="hint"></p>
+      <ul id="setup-local-list"></ul>
+      <div class="actions">
+        <button type="button" class="primary" id="setup-start" disabled>Start</button>
+      </div>
+    </div>
+    <div id="setup-step-progress" hidden>
+      <p class="hint">Downloads go on in the background, so you can close this and start using ytmine. Anything not finished keeps going.</p>
+      <ul id="setup-progress"></ul>
+      <div class="actions"><button type="button" class="primary" id="setup-done">Done</button></div>
+    </div>
+  </dialog>
+
+  <dialog id="shortcuts">
+    <h2>Keyboard and mouse</h2>
+    <table>
+      <tr><td><kbd>M</kbd></td><td>Mine the current line</td></tr>
+      <tr><td><kbd>R</kbd></td><td>Replay the line</td></tr>
+      <tr><td><kbd>Space</kbd></td><td>Play or pause</td></tr>
+      <tr><td><kbd>←</kbd> <kbd>→</kbd></td><td>Previous or next line</td></tr>
+      <tr><td><kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd></td><td>Add lines to the card (up to 6)</td></tr>
+      <tr><td><kbd>F</kbd></td><td>Fullscreen</td></tr>
+      <tr><td><kbd>Esc</kbd></td><td>Clear the selection</td></tr>
+      <tr><td>Click a line</td><td>Jump to it</td></tr>
+      <tr><td>Click a word in the transcript</td><td>Make it the blanked word</td></tr>
+      <tr><td>Hover a word on the video</td><td>Dictionary entry</td></tr>
+      <tr><td>Click a word on the video</td><td>Mine the line with that word blanked</td></tr>
+      <tr><td>Shift+click on the video</td><td>Add the next line to the card</td></tr>
+    </table>
+    <form method="dialog"><button>Close</button></form>
+  </dialog>
 
   <div id="toast" role="status" aria-live="polite"></div>
   <script src="/static/overlay.js"></script>
   <script src="/static/app.js"></script>
+  <script src="/static/settings.js"></script>
 </body>
 </html>

@@ -1,14 +1,25 @@
-"""Language registry. Add new languages here."""
+"""Language registry. Add new languages here.
+
+Modules are imported only when their language is used, so someone who learns one language
+never loads another one's libraries or data.
+"""
 
 from __future__ import annotations
 
-from ytmine.lang.base import ClozeParts, Language
-from ytmine.lang.zh import Chinese
+from importlib import import_module
 
-_REGISTRY: dict[str, type[Language]] = {Chinese.code: Chinese}
+from ytmine.lang.base import ClozeParts, Language
+
+# code -> (module, class)
+_REGISTRY: dict[str, tuple[str, str]] = {
+    "zh": ("ytmine.lang.zh", "Chinese"),
+    "ja": ("ytmine.lang.ja", "Japanese"),
+}
 _INSTANCES: dict[str, Language] = {}
 
-__all__ = ["ClozeParts", "Language", "get_language"]
+LANGUAGES = {"zh": "Mandarin Chinese", "ja": "Japanese"}
+
+__all__ = ["LANGUAGES", "ClozeParts", "Language", "get_language"]
 
 
 def get_language(code: str = "zh") -> Language:
@@ -17,5 +28,6 @@ def get_language(code: str = "zh") -> Language:
         known = ", ".join(sorted(_REGISTRY))
         raise ValueError(f"Unsupported language '{code}'. Available: {known}")
     if code not in _INSTANCES:
-        _INSTANCES[code] = _REGISTRY[code]()
+        module, name = _REGISTRY[code]
+        _INSTANCES[code] = getattr(import_module(module), name)()
     return _INSTANCES[code]

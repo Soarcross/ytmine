@@ -185,7 +185,7 @@ def _merge_fragments(lines: list[Line], **limits: float) -> list[Line]:
     return merged
 
 
-def join_span(texts: list[str]) -> tuple[str, list[int]]:
+def join_span(texts: list[str], comma: str = "，") -> tuple[str, list[int]]:
     """Join consecutive line texts into one sentence for a multi-line card.
 
     Returns the joined text and the character offset where each piece starts.
@@ -199,7 +199,7 @@ def join_span(texts: list[str]) -> tuple[str, list[int]]:
             and not text[-1].isascii()
             and not text.rstrip(_CLOSERS).endswith(tuple(_SENTENCE_END + _CONTINUATION))
         ):
-            text += "，" if not piece[:1].isascii() else ""
+            text += comma if not piece[:1].isascii() else ""
         elif text and text[-1].isascii() and piece[:1].isascii():
             text += " "
         offsets.append(len(text))
@@ -228,6 +228,7 @@ def _rebuild_sentences(
     short_chars: int,
     max_duration: float,
     max_chars: int,
+    comma: str = "，",
 ) -> list[Line]:
     """Join unpunctuated caption fragments back into sentence-sized lines.
 
@@ -247,7 +248,7 @@ def _rebuild_sentences(
             opens = bool(starts_sentence) and text.startswith(starts_sentence)
             quick = line.start - prev.end < pause and len(prev.text.replace(" ", "")) < short_chars
             if fits and not opens and (dangling or quick):
-                joiner = "" if dangling or not prev.text or prev.text[-1].isascii() else "，"
+                joiner = "" if dangling or not prev.text or prev.text[-1].isascii() else comma
                 prev.text = _join(prev.text + joiner, text)
                 prev.end = line.end
                 continue
@@ -276,6 +277,7 @@ def clean_cues(
     pause: float = 0.35,
     short_chars: int = 12,
     rebuild_max_chars: int = 40,
+    comma: str = "，",
 ) -> list[Line]:
     """Turn raw cues into clean lines.
 
@@ -295,6 +297,7 @@ def clean_cues(
             short_chars=short_chars,
             max_duration=max_duration,
             max_chars=rebuild_max_chars,
+            comma=comma,
         )
     elif merge:
         lines = _merge_fragments(

@@ -281,7 +281,7 @@ def test_missing_audio_is_dropped_from_every_field(tmp_path):
 
 def test_entries_are_looked_up_at_export_when_none_were_saved(monkeypatch):
     zh = get_language("zh")
-    monkeypatch.setattr(zh, "lookup", lambda word: [export_entry()])
+    monkeypatch.setattr(zh, "lookup", lambda word, base=None: [export_entry()])
     card = v2_card(target_entries=[], target_kind="")
     fields = export.vocab_fields([card], zh, ExportOptions())
     assert "late lookup" in fields["Definition"]

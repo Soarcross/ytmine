@@ -21,16 +21,16 @@ I like studying Chinese.
 """
 
 
-def fake_fetch(url, cache_dir):
+def fake_fetch(url, cache_dir, languages):
     if "bad" in url:
         raise FetchError("yt-dlp could not fetch this video: boom", "pip install -U yt-dlp")
     return VideoData("abcdefghijk", "Test video", 60.0, ZH, "manual (zh-Hans)", EN, "manual (en)")
 
 
-def fake_probe(url):
+def fake_probe(url, languages):
     if "bad" in url:
         raise FetchError("yt-dlp could not fetch this video: boom")
-    return "english" not in url
+    return None if "english" in url else "zh"
 
 
 cut_calls = []
@@ -50,6 +50,13 @@ def client(tmp_path):
         data_dir=tmp_path / "data",
         cache_dir=tmp_path / "cache",
         ankiconnect_url="http://127.0.0.1:1",  # nothing listens here
+        card_types={
+            "listening": True,
+            "reading": True,
+            "vocab_recognition": True,
+            "vocab_production": False,
+            "cloze": False,
+        },  # the pre-cloze defaults
     )
     services = Services(
         fetch_video=fake_fetch,
@@ -270,9 +277,9 @@ def test_a_failed_send_to_anki_leaves_cards_queued(client):
 
 def test_probe_reports_whether_a_video_is_chinese(client):
     r = client.post("/api/probe", json={"url": "https://youtu.be/abcdefghijk"})
-    assert r.status_code == 200 and r.get_json() == {"chinese": True}
+    assert r.status_code == 200 and r.get_json() == {"chinese": True, "language": "zh"}
     r = client.post("/api/probe", json={"url": "https://youtu.be/english-vid"})
-    assert r.status_code == 200 and r.get_json() == {"chinese": False}
+    assert r.status_code == 200 and r.get_json() == {"chinese": False, "language": None}
 
 
 def test_probe_passes_fetch_problems_on(client):
@@ -282,7 +289,7 @@ def test_probe_passes_fetch_problems_on(client):
 
 
 def test_load_error_carries_the_not_chinese_code(tmp_path):
-    def english(url, cache_dir):
+    def english(url, cache_dir, languages):
         raise FetchError("This video is not in Chinese.", status=422, code="not_chinese")
 
     app = create_app(

@@ -35,6 +35,8 @@ def _worth_reporting(entries, length: int, crosses_punctuation: bool) -> bool:
 class Chinese(Language):
     code = "zh"
     name = "Mandarin Chinese"
+    reading_name = "Pinyin"
+    idiom_kinds = ("chengyu", "suyu", "xiehouyu")
     continues_after = (
         "一个", "一些", "这个", "那个", "这种", "那种", "这些", "那些", "的", "和", "跟",
         "与", "在", "把", "被", "给", "对", "从", "比", "向", "往", "为了", "因为", "所以",
@@ -112,10 +114,12 @@ class Chinese(Language):
             return super().dictionary_status()
         return self._dictionary.status()
 
-    def lookup(self, word: str) -> list[Entry]:
+    def lookup(self, word: str, base: str | None = None) -> list[Entry]:
+        # Imported dictionaries come first: the user added them on purpose.
+        extra = self.user_dictionaries.lookup(word) if self.user_dictionaries else []
         if self._dictionary is None or not self._dictionary.is_ready:
-            return []
-        return self._dictionary.lookup(word)
+            return extra
+        return extra + self._dictionary.lookup(word)
 
     def expressions(self, text: str) -> list[Span]:
         """Dictionary entries spanning two or more jieba tokens (idioms, sayings, set phrases).

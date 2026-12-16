@@ -10,13 +10,15 @@
  *   getRange()      {from, to} when several lines are picked for one card, else null
  *   getTime()       playback position in seconds, or null
  *   isPlaying()     true / false / null (unknown); pause(); play()
- *   lookup(q)       Promise of {entries, dictionary}
+ *   lang            "zh" (default) or "ja"; setLanguage(code) changes it later
+ *   lookup(q, base) Promise of {entries, characters, dictionary}. base is the word's dictionary
+ *                   form (Japanese tokens carry one) or undefined, always undefined for expressions.
  *   mine({from, to, target})  Promise of {card} or {duplicate: true}; target is
  *                   {line, text, offset} or null
  *   extend()        add the next line to the card (Shift+click)
  *   fixLine(i, text) Promise of the corrected line
- *   setKnown(text, known)  Promise
- *   getStatus(text) "new" | "mined" | "known"
+ *   setKnown(text, known, base)  Promise
+ *   getStatus(text, base) "new" | "mined" | "known" (a word counts if its text or its base does)
  *   setShield(on)   optional. Called with true while a popup is open. A host whose player is a
  *                   cross-origin iframe uses it to stop the iframe swallowing pointer events,
  *                   which would hide the pointer leaving the word.
@@ -28,10 +30,15 @@
   const LEAVE_DELAY = 150; // ms grace when the pointer moves between a word and its popup
   const HIDE_AFTER = 1.5; // seconds after a line ends before it is hidden
   const MAX_DEFINITIONS = 5;
+  const MAX_ENTRIES = { zh: 4, ja: 6 }; // Japanese lists grammar entries too
+  const MAX_CHARACTERS = 8;
+  const READING = { zh: { button: "拼", name: "pinyin" }, ja: { button: "ふ", name: "furigana" } };
 
   const CSS = `
 .ytm-cap, .ytm-bar, .ytm-pop, .ytm-toast { position: absolute; box-sizing: border-box; z-index: 2147483000;
   font-family: system-ui, "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif; }
+.ytm-cap:lang(ja), .ytm-pop:lang(ja) {
+  font-family: system-ui, "Hiragino Sans", "Yu Gothic", "Meiryo", "Noto Sans CJK JP", sans-serif; }
 .ytm-cap { left: 50%; transform: translateX(-50%); bottom: 14%; max-width: 92%; width: max-content;
   display: flex; align-items: flex-end; gap: 8px; padding: 6px 12px; border-radius: 8px;
   background: rgba(10, 12, 18, 0.8); color: #fff; font-size: var(--ytm-size, 26px); line-height: 1.9;
@@ -80,6 +87,17 @@
 .ytm-def { margin: 3px 0 0; padding-left: 0; }
 .ytm-def .ytm-r { color: #93c5fd; margin-right: 6px; }
 .ytm-note { color: #9ca3af; font-size: 13px; }
+.ytm-alt { color: #d1d5db; }
+.ytm-pitch { white-space: nowrap; }
+.ytm-pitch .ytm-hi { border-top: 2px solid #fbbf24; }
+.ytm-pitch .ytm-drop { border-right: 2px solid #fbbf24; }
+.ytm-pn { font-size: 11px; color: #9ca3af; margin-left: 2px; }
+.ytm-chip { font-size: 11px; padding: 0 6px; border-radius: 9px; border: 1px solid #4b5563; color: #9ca3af; }
+.ytm-label { margin: 8px 0 0; font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; color: #9ca3af; }
+.ytm-src { font-size: 11px; color: #9ca3af; margin-left: 6px; }
+.ytm-chars { margin-top: 8px; padding-top: 6px; border-top: 1px solid #374151; font-size: 13px; }
+.ytm-chars div { margin-top: 2px; }
+.ytm-chars b { font-size: 16px; margin-right: 6px; font-weight: 600; }
 .ytm-act { display: flex; gap: 6px; margin-top: 6px; }
 .ytm-toast { top: 12%; left: 50%; transform: translateX(-50%); padding: 8px 14px; border-radius: 8px;
   background: rgba(17, 24, 39, 0.95); color: #fff; font-size: 16px; opacity: 0; pointer-events: none;
@@ -106,6 +124,7 @@
     }
 
     const options = { enabled: true, pinyin: false, english: true, colors: false, ...(opts.options || {}) };
+    let lang = opts.lang || "zh";
     const s = {
       lines: [],
       version: 0, // bumped whenever what is drawn could change
@@ -118,6 +137,7 @@
       userTouched: false,
       autoSource: !!opts.autoSource,
     };
+    // Lookups by word and base: the same text can have different bases.
     const cache = new Map(); // lookup results by query
     let hoverTimer = 0, leaveTimer = 0, toastTimer = 0, barTimer = 0;
 
@@ -130,6 +150,8 @@
     const toastEl = el(doc, "div", "ytm-toast");
     cap.hidden = true;
     pop.hidden = true;
+    cap.lang = lang;
+    pop.lang = lang;
     const plus = el(doc, "button", "ytm-plus", "+");
     plus.type = "button";
     plus.title = "Mine this line with no target word";
@@ -157,7 +179,7 @@
           if (opts.onOptions) opts.onOptions({ ...options });
         }, options[key]));
       toggle("enabled", "CC", "Show or hide the ytmine captions");
-      toggle("pinyin", "拼", "Show pinyin above the words");
+      toggle("pinyin", READING[lang].button, `Show ${READING[lang].name} above the words`);
       toggle("english", "EN", "Show the English line");
       toggle("colors", "●", "Colour words by status: new, mined, known");
       for (const extra of opts.extraButtons || []) bar.appendChild(button(extra.label, extra.title, extra.onClick));
@@ -195,7 +217,8 @@
       wrap.dataset.i = i;
       const exprs = line.expressions || [];
       let offset = 0;
-      line.tokens.forEach(([text, reading, isWord], ti) => {
+      line.tokens.forEach((token, ti) => {
+        const [text, reading, isWord, pieces, base] = token;
         const start = offset, end = offset + text.length;
         offset = end;
         if (!isWord) { wrap.appendChild(doc.createTextNode(text)); return; }
@@ -209,8 +232,19 @@
           const longest = hits.reduce((a, b) => (exprs[b].end - exprs[b].start > exprs[a].end - exprs[a].start ? b : a));
           w.classList.add(`ytm-k-${exprs[longest].kind}`);
         }
-        if (options.colors && opts.getStatus) w.classList.add(`ytm-st-${opts.getStatus(text)}`);
-        if (reading) {
+        if (options.colors && opts.getStatus) w.classList.add(`ytm-st-${opts.getStatus(text, base)}`);
+        if (Array.isArray(pieces)) {
+          // Japanese: one <ruby> per piece that has a reading (the okurigana stay plain).
+          for (const [piece, ruby] of pieces) {
+            if (ruby) {
+              const r = el(doc, "ruby");
+              r.append(doc.createTextNode(piece), el(doc, "rt", "", ruby));
+              w.appendChild(r);
+            } else {
+              w.appendChild(doc.createTextNode(piece));
+            }
+          }
+        } else if (reading) {
           const ruby = el(doc, "ruby");
           ruby.append(doc.createTextNode(text), el(doc, "rt", "", reading));
           w.appendChild(ruby);
@@ -281,15 +315,81 @@
       list.push({
         line: i, text: line.text.slice(start, end), offset: start, start, end, kind: "word", expr: false,
         reading: line.tokens[Number(wordEl.dataset.ti)][1],
+        base: line.tokens[Number(wordEl.dataset.ti)][4] || "",
       });
       return list;
     }
 
-    function lookup(q) {
-      if (!cache.has(q)) {
-        cache.set(q, opts.lookup(q).catch(() => ({ entries: [], dictionary: { state: "unavailable" } })));
+    function lookup(q, base) {
+      const key = `${lang}\u0000${q}\u0000${base || ""}`;
+      if (!cache.has(key)) {
+        cache.set(key, opts.lookup(q, base || undefined).catch(() => ({ entries: [], dictionary: { state: "unavailable" } })));
       }
-      return cache.get(q);
+      return cache.get(key);
+    }
+
+    // ---- pitch accent: a line over the high morae, a drop after the last one
+    const SMALL_KANA = "ゃゅょぁぃぅぇぉゎャュョァィゥェォヮ";
+    function morae(reading) {
+      const out = [];
+      for (const ch of reading) {
+        if (out.length && SMALL_KANA.includes(ch)) out[out.length - 1] += ch;
+        else out.push(ch);
+      }
+      return out;
+    }
+    function pitchNode(reading, n) {
+      const box = el(doc, "span", "ytm-pitch");
+      const m = morae(reading);
+      m.forEach((mora, k) => {
+        const pos = k + 1;
+        // 0: first low, rest high. 1: first high, rest low. n: low first, high up to mora n.
+        const high = n === 0 ? pos > 1 : n === 1 ? pos === 1 : pos > 1 && pos <= n;
+        const span = el(doc, "span", high ? "ytm-hi" : "", mora);
+        if (n > 0 && pos === n) span.classList.add("ytm-drop");
+        box.appendChild(span);
+      });
+      box.appendChild(el(doc, "span", "ytm-pn", `[${n}]`));
+      return box;
+    }
+    function readingNode(entry) {
+      const wrap = el(doc, "span", "ytm-r");
+      const pitches = (entry.pitch || []).slice(0, 3);
+      if (!pitches.length || !entry.reading) { wrap.textContent = entry.reading || ""; return wrap; }
+      pitches.forEach((n, k) => {
+        if (k) wrap.appendChild(doc.createTextNode(" "));
+        wrap.appendChild(pitchNode(entry.reading, n));
+      });
+      return wrap;
+    }
+
+    function entryRow(entry, cand, showSource) {
+      const row = el(doc, "div", "ytm-def");
+      if (entry.headword && entry.headword !== cand.text && entry.headword !== entry.alt_form) {
+        row.append(el(doc, "b", "ytm-word2", entry.headword), doc.createTextNode(" "));
+      }
+      row.append(readingNode(entry));
+      if (entry.alt_form) row.append(el(doc, "span", "ytm-r ytm-alt", `(${entry.alt_form})`));
+      for (const f of (entry.frequency || []).slice(0, 3)) {
+        const chip = el(doc, "span", "ytm-chip", `${f[0]} ${f[1]}`);
+        chip.title = `Frequency rank in ${f[0]}`;
+        row.append(chip, doc.createTextNode(" "));
+      }
+      row.append(doc.createTextNode((entry.definitions || []).slice(0, MAX_DEFINITIONS).join("; ")));
+      if (showSource && entry.source) row.append(el(doc, "span", "ytm-src", entry.source));
+      return row;
+    }
+
+    function charactersNode(chars) {
+      const box = el(doc, "div", "ytm-chars");
+      for (const c of chars.slice(0, MAX_CHARACTERS)) {
+        const row = el(doc, "div");
+        const readings = [...(c.onyomi || []), ...(c.kunyomi || [])].join("、");
+        row.append(el(doc, "b", "", c.character), doc.createTextNode(
+          [readings, (c.meanings || []).slice(0, 4).join(", ")].filter(Boolean).join(" · ")));
+        box.appendChild(row);
+      }
+      return box;
     }
 
     function highlight(cand) {
@@ -307,41 +407,45 @@
       const head = el(doc, "div", "ytm-head");
       head.append(el(doc, "span", "ytm-word", cand.text));
       if (cand.kind !== "word") head.append(el(doc, "span", "ytm-kind", cand.kind));
-      const status = el(doc, "span", "ytm-status", opts.getStatus ? opts.getStatus(cand.text) : "");
+      const status = el(doc, "span", "ytm-status", opts.getStatus ? opts.getStatus(cand.text, cand.base) : "");
       head.appendChild(status);
       const body = el(doc, "div", "ytm-note", "Looking up…");
       const act = el(doc, "div", "ytm-act");
       act.append(button("Mine", `Mine the line with “${cand.text}” as the target`, () => mineCandidate(cand)));
-      const knownBtn = button(
-        opts.getStatus && opts.getStatus(cand.text) === "known" ? "Not known" : "Known", "Mark this word as known",
-        async () => {
-          const was = opts.getStatus(cand.text) === "known";
-          try { await opts.setKnown(cand.text, !was); } catch (e) { toast(e.message, true); return; }
-          status.textContent = opts.getStatus(cand.text);
-          knownBtn.textContent = !was ? "Not known" : "Known";
-          s.version++;
-        },
-      );
+      const isKnown = () => opts.getStatus && opts.getStatus(cand.text, cand.base) === "known";
+      const knownBtn = button(isKnown() ? "Not known" : "Known", "Mark this word as known", async () => {
+        const was = isKnown();
+        try { await opts.setKnown(cand.text, !was, cand.base || undefined); } catch (e) { toast(e.message, true); return; }
+        status.textContent = opts.getStatus(cand.text, cand.base);
+        knownBtn.textContent = !was ? "Not known" : "Known";
+        s.version++;
+      });
       act.appendChild(knownBtn);
       box.append(head, body, act);
-      lookup(cand.text).then((res) => {
+      lookup(cand.text, cand.expr ? undefined : cand.base).then((res) => {
         if (token !== s.seq) return;
         body.textContent = "";
         body.className = "";
         const entries = res.entries || [];
         if (!entries.length) {
           body.className = "ytm-note";
-          const off = res.dictionary && res.dictionary.state !== "ready";
+          const dict = res.dictionary || {};
+          const off = dict.state && dict.state !== "ready";
           body.textContent = (cand.reading ? `${cand.reading}. ` : "") +
-            (off ? "The dictionary is not available, so there are no definitions." : "No dictionary entry.");
+            (off ? (dict.error || "The dictionary is not available, so there are no definitions.") : "No dictionary entry.");
         }
-        for (const entry of entries.slice(0, 4)) {
-          const row = el(doc, "div", "ytm-def");
-          row.append(el(doc, "span", "ytm-r", entry.reading));
-          if (entry.alt_form) row.append(el(doc, "span", "ytm-r", `(${entry.alt_form})`));
-          row.append(doc.createTextNode(entry.definitions.slice(0, MAX_DEFINITIONS).join("; ")));
-          body.appendChild(row);
+        const grammar = entries.filter((e) => e.kind === "grammar");
+        const plain = entries.filter((e) => e.kind !== "grammar");
+        const max = MAX_ENTRIES[lang] || 4;
+        const shownGrammar = grammar.slice(0, Math.min(grammar.length, 2));
+        const shownPlain = plain.slice(0, max - shownGrammar.length);
+        const sources = new Set(entries.map((e) => e.source).filter(Boolean));
+        for (const entry of shownPlain) body.appendChild(entryRow(entry, cand, sources.size > 1));
+        if (shownGrammar.length) {
+          body.appendChild(el(doc, "div", "ytm-label", "Grammar"));
+          for (const entry of shownGrammar) body.appendChild(entryRow(entry, cand, sources.size > 1));
         }
+        if (res.characters && res.characters.length) body.appendChild(charactersNode(res.characters));
         place();
       });
       return box;
@@ -506,7 +610,26 @@
       update() { render(); },
       refresh() { s.version++; render(); },
       setAutoSource(on) { s.autoSource = on; buildBar(); },
+      // "zh" or "ja": the reading button, the fonts and the lookups follow it.
+      setLanguage(code) {
+        if (!READING[code] || code === lang) return;
+        lang = code;
+        cap.lang = code;
+        pop.lang = code;
+        cache.clear();
+        s.version++;
+        buildBar();
+        render();
+      },
       getOptions() { return { ...options }; },
+      // Set one option from the host (no onOptions call back, so the host cannot loop).
+      setOption(key, value) {
+        if (!(key in options) || options[key] === !!value) return;
+        options[key] = !!value;
+        s.version++;
+        buildBar();
+        render();
+      },
       toast,
       closePopup,
       // The user pressed play or pause themselves, so a hover pause must not undo it.

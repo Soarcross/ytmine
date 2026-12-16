@@ -117,3 +117,22 @@ def test_the_banner_class_does_not_collide_with_the_overlays_popup_label():
     assert ".ytm-status" in (EXT / "overlay.js").read_text(encoding="utf-8")
     for name in ("content.js", "content.css"):
         assert "ytm-status" not in (EXT / name).read_text(encoding="utf-8"), name
+
+
+def test_japanese_pieces_are_drawn_with_dom_nodes_not_html():
+    """Furigana come from captions and the server, so they are never put through innerHTML."""
+    for path in (EXT / "popup.js", EXT / "overlay.js", STATIC / "app.js", STATIC / "settings.js"):
+        source = path.read_text(encoding="utf-8")
+        for bad in ("innerHTML", "outerHTML", "insertAdjacentHTML", "document.write"):
+            assert bad not in source, f"{path.name} uses {bad}"
+
+
+def test_the_popup_and_the_page_read_furigana_notation_the_same_way():
+    popup = (EXT / "popup.js").read_text(encoding="utf-8")
+    app = (STATIC / "app.js").read_text(encoding="utf-8")
+    pattern = r"/ ?([^\s\[\]]+)\[([^\]]*)\]/g"
+    assert pattern in popup and pattern in app
+
+
+def test_the_manifest_description_covers_both_languages(manifest):
+    assert "Japanese" in manifest["description"] and "Mandarin" not in manifest["description"]

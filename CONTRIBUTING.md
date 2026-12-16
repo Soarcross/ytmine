@@ -38,14 +38,16 @@ src/ytmine/
   ankiconnect.py  optional "Send to Anki"
   config.py       per-user directories and settings
   deps.py         ffmpeg detection and install help
-  lang/           language-specific logic (segmentation, reading, cloze)
+  lang/           language-specific logic (segmentation, reading, cloze, dictionaries)
+  catalog.py      dictionaries ytmine can download, and the background installer
+  download.py     the one place files are downloaded, with progress and checks
   static/         the frontend: plain HTML, CSS and JS, no build step
 tests/            pytest tests with small hand-written fixtures
 ```
 
 ## Ground rules
 
-- No tracking, analytics or extra network calls. The only network traffic is yt-dlp talking to YouTube and optional AnkiConnect on localhost.
+- No tracking, analytics or extra network calls. The only network traffic is yt-dlp talking to YouTube, optional AnkiConnect on localhost, and the language data and dictionaries the user chose to download (see `catalog.py`).
 - Use `pathlib` for paths and `platformdirs` for per-user directories. Do not assume Windows, macOS or Linux.
 - No build step for the frontend. Keep it plain HTML, CSS and JavaScript.
 - Never put real YouTube content in the repository: no captions, audio, thumbnails or transcripts. Test fixtures must be text you wrote yourself.
@@ -54,15 +56,17 @@ tests/            pytest tests with small hand-written fixtures
 
 ## Adding a language
 
-Everything language-specific lives behind the `Language` class in `src/ytmine/lang/base.py`.
+Mandarin and Japanese are in. Everything language-specific lives behind the `Language` class in `src/ytmine/lang/base.py`, and a few small tables elsewhere say which languages exist.
 
-1. Create `src/ytmine/lang/<code>.py` with a subclass of `Language`.
-2. Implement `segment(text)`, which splits text into tokens that join back into the original string, and `reading(token)`, which returns a pronunciation (or an empty string).
-3. Override `is_word`, `reading_text`, `cloze` or `blank` only if the defaults do not fit the language.
-4. Register the class in `src/ytmine/lang/__init__.py`.
-5. Add tests like the ones in `tests/test_lang_zh.py`.
+1. Create `src/ytmine/lang/<code>.py` with a subclass of `Language`. Set `code`, `name`, `reading_name` and, if needed, `comma`, `long_sentence`, `continues_after` and `starts_sentence` (used to rebuild sentences from captions without punctuation).
+2. Implement `segment(text)`, which splits text into tokens that join back into the original string, and `reading(token)`, which returns a pronunciation (or an empty string). A language with a dictionary also overrides `setup`, `wait_ready`, `lookup`, `expressions` and `dictionary_status`. Inflected languages override `base_form`, `cloze` and `card_entries`, and a language that draws readings over words overrides `tokens`. Override `is_word`, `reading_text` or `blank` only if the defaults do not fit.
+3. Register the class in `_REGISTRY` and `LANGUAGES` in `src/ytmine/lang/__init__.py`. Modules are imported only when their language is used, so keep heavy imports inside the module.
+4. Add the code to `config.LANGUAGE_CODES` (and a default deck name to `config.DEFAULT_DECK_NAMES`), and to `fetch.SPOKEN` with the YouTube language codes and subtitle track names to prefer. `fetch.spoken_track` and `fetch.probe_video` use it to refuse videos in other languages.
+5. If the language needs data that is not in a Python package, download it only after the user picked the language, through `download.fetch_file` (see `lang/sudachi.py`). List optional dictionaries in `catalog.py`; only list ones with an open licence, and credit them in the README.
+6. Give it an export preset: note type names, fixed IDs and templates, in the way `export.py` (Chinese) and `export_ja.py` (Japanese) do. The IDs must never change afterwards.
+7. Add tests like the ones in `tests/test_lang_zh.py` and `tests/test_lang_ja.py`. Tests must not download anything: `conftest.py` blocks the network, and `tests/ja_stub.py` shows how to stand in for word data with recorded output and tiny dictionaries.
 
-Other parts of the app still assume Chinese in a few places, mainly the subtitle language preferences in `fetch.py`, the Anki note type in `export.py`, and the `language` setting. Language support is a work in progress, so expect to touch those files and say so in your pull request.
+Other parts of the app may still assume the two existing languages, for example text in the page. Say what you touched in your pull request.
 
 ## Reporting bugs
 

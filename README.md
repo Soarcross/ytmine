@@ -1,18 +1,43 @@
 # ytmine
 
-ytmine is a local web app for sentence mining Mandarin from YouTube videos. You paste a video URL, watch it next to a scrolling Chinese transcript, press one key to mine a line, and get Anki cards with audio.
+ytmine is a local web app for sentence mining Mandarin and Japanese from YouTube videos. You paste a video URL, watch it next to a scrolling transcript, press one key to mine a line, and get Anki cards with audio. The first time you start it, it asks which of the two languages you want.
 
 It runs on your own computer. There is no account, no server, no tracking and no analytics.
 
 ## What it does
 
-- Plays the video in the page with the YouTube player and shows the Chinese subtitles beside it. The current line is highlighted and scrolls into view.
-- Mines a line with one keypress. ytmine cuts a short mp3 clip, adds pinyin, and attaches the English line when the video has English subtitles.
-- Lets you click any word to blank it out (a cloze card), with word boundaries from jieba.
-- Looks words up in the CC-CEDICT dictionary (pinyin, definitions, simplified and traditional forms) and recognises idioms (chengyu) and sayings, so 一举两得 stays one unit and a saying with a comma in it is found as a whole. Without the dictionary everything else still works.
+- Plays the video in the page with the YouTube player and shows the subtitles beside it. The current line is highlighted and scrolls into view.
+- Mines a line with one keypress. ytmine cuts a short mp3 clip, adds pinyin (furigana for Japanese), and attaches the English line when the video has English subtitles.
+- Lets you click any word to blank it out (a cloze card). Word boundaries come from jieba for Chinese and Sudachi for Japanese.
+- Looks words up in the CC-CEDICT dictionary (pinyin, definitions, simplified and traditional forms) and recognises idioms (chengyu) and sayings, so 一举两得 stays one unit and a saying with a comma in it is found as a whole. Without the dictionary everything else still works. Japanese words are looked up in the dictionaries you import or download, see Japanese below.
 - Cleans up messy subtitles: removes the repeated text in auto-captions, strips tags and sound cues like [音乐], and joins sentences that were split across cues.
 - Exports an Anki `.apkg` file with the audio included, or has a running Anki import it through AnkiConnect. Mined lines become sentence cards (listening and reading), and a clicked word also becomes a vocab card, filed in `Sentences` and `Vocab` subdecks with tags.
 - Remembers what you have mined in a history file, so the same sentence is never mined twice.
+
+## Languages
+
+The first time ytmine starts, it asks what you want to learn: Mandarin, Japanese or both. It downloads data only for the languages you tick, and you can change the choice later in Settings. Everything you mine is kept per language, so the same sentence in Chinese and in Japanese are two different cards, and each language has its own known words, deck name and Send to Anki setup.
+
+What gets downloaded:
+
+| Language | Data | Size |
+| --- | --- | --- |
+| Mandarin | CC-CEDICT dictionary | 4 MB |
+| Japanese | Sudachi word data, which finds where words begin and end | 41 MB |
+| Japanese | JMdict, a Japanese to English dictionary | 16 MB |
+| Japanese | KANJIDIC, readings and meanings of single kanji | 1 MB |
+
+jieba's small segmentation library and the SudachiPy library come with the install either way. Everything else is fetched from its publisher when you switch the language on, and Japanese does not work until the Sudachi data has arrived.
+
+### Japanese
+
+- Furigana go above the kanji, per word, and cards store them in Anki's notation (`食[た]べる`).
+- Inflected words stay in one piece: 食べられなかった is a single word, and ytmine looks it up as 食べる. Idioms such as 気を付ける are found even when the end is inflected.
+- Japanese has no dictionary built in. ytmine lists some openly licensed ones to download when you set it up and in Settings > Dictionaries: JMdict (ticked by default), KANJIDIC (ticked by default), Jitendex (a fuller dictionary based on JMdict, use it instead of JMdict), JMnedict (names), and the JPDB and BCCWJ frequency lists. Each comes from its publisher and is not part of ytmine.
+- You can also import Yomitan dictionaries you already have: a `.zip` through Settings > Dictionaries, or the "Look in my Downloads folder" button, which lists the Yomitan zips lying in your Downloads folder and imports the ones you pick. ytmine reads the dictionary's own index to tell Japanese from Chinese, and whether it holds words, grammar, names, pitch accent, frequencies or kanji.
+- Pitch accent and word frequency show up only if you import a dictionary that has them. The recommended list has two frequency lists and no pitch accent dictionary, because ytmine lists only openly licensed ones. Import a pitch accent dictionary yourself if you want it.
+- Japanese cards use their own note types ("ytmine Japanese sentence", "ytmine Japanese vocab" and "ytmine Japanese cloze") and the deck `ytmine Japanese`. The layout is the same as for Chinese, with furigana in place of pinyin. Nothing in your Chinese decks changes.
+- If you use a note type such as Lapis, Settings > Anki > "Send into my own note type" lets you set it up for Japanese on its own, separate from the Chinese one. See Into a note type you already have below.
 
 ## Screenshots
 
@@ -115,10 +140,10 @@ Then restart the browser. From now on the extension starts ytmine in the backgro
 
 To stop ytmine, press Quit ytmine at the top of its page, or run `ytmine --stop`. `ytmine --remove-shortcut`, `ytmine --autostart off` and `ytmine --browser-start off` undo the commands above. A ytmine running in the background writes its messages to `ytmine.log` in your cache directory (see Where your data lives).
 
-1. Paste a YouTube URL and press Load. The video needs to be spoken in Chinese and have Chinese subtitles. Manual subtitles are preferred, and auto-captions are the fallback. YouTube's machine-translated Chinese captions on videos in other languages are not used. The status line under the video tells you which kind was used.
+1. Paste a YouTube URL and press Load. The video needs to be spoken in one of your languages and have subtitles in it. Manual subtitles are preferred, and auto-captions are the fallback. YouTube's machine-translated captions on videos in other languages are not used. The status line under the video tells you which kind was used.
 2. Play the video. Press `M` when you hear a sentence you want.
 3. To blank out a word, click it in the transcript before pressing `M`. Click it again to undo.
-4. When you are done, press Download .apkg and open the file with Anki, or press Send to Anki.
+4. When you are done, press Send to Anki, or press Download file and open the file with Anki.
 
 Audio downloads in the background after you load a video. The first mine may wait a few seconds for it.
 
@@ -164,17 +189,44 @@ Sentence notes have two cards:
 
 Vocab notes (one per word, not one per sentence) have a recognition card, which shows the word and answers with pinyin, definition and your example sentence with its audio, and an optional production card, which shows the definition and the sentence with the word blanked. If you mine the same word again from another video, ytmine keeps the first note and adds the new sentence to it as an extra example.
 
-Open Card settings under the card list to switch card types on or off. Production is off by default. You can also put sentences into subdecks by channel or by video. Choices are saved in `config.json`.
+Cloze is the only card type switched on by default. Each sentence becomes an Anki cloze card: the whole sentence on the front with the word as `{{c1::word::hint}}`, where the hint is up to three English words so the blank has one right answer. You say the word, then turn the card over for the audio, pinyin, the meaning, and a Nuance line that warns about other readings (多音字) and register (vulgar, slang, literary and so on, from CC-CEDICT's labels). The two caption lines before the sentence and the one after it are shown around the blank for context. Under Layout you can choose one card per sentence, or one card per word that holds up to six of its sentences (you can change the number), all blanked as the same `c1` so no sentence gives the answer away. Cards without a chosen word make no cloze note.
+
+Open Settings (the ⋯ menu, or "Card settings" above the card list) to switch card types on or off. Listening, Reading and the two vocab cards are off by default. You can also put sentences into subdecks by channel or by video. "Not sure? Help me choose" suggests settings from a few questions, or from a description of the card you want if you have set up an AI provider. Nothing changes until you press "Use these settings". Choices are saved in `config.json`.
+
+### Screenshots
+
+Under Settings > Screenshots, ytmine can add a still frame from the video to each new card. It downloads a small video-only copy (360p at most; a 21-minute talking-head video came to 8 MB) next to the audio, and takes the frame a second into the line. By default the bottom fifth of the picture is cut off, so subtitles burned into the video do not show the answer on a cloze card. Pictures are WebP (JPEG if your ffmpeg has no WebP encoder), 640 pixels wide. Cards mined while the video is still downloading get their picture when it arrives.
+
+### Meanings that fit the sentence (optional AI)
+
+A dictionary lists every meaning of a word in a fixed order, so a card would otherwise lead with the first one. Under Settings > Meanings you can connect an AI that picks the meaning used in your sentence, the reading used there, and the hint for the cloze blank. It is off until you set it up.
+
+- Cloud providers: OpenAI, Anthropic (Claude), Google Gemini, OpenRouter, DeepSeek, Qwen, or any other OpenAI-compatible address. You paste your own API key, which is stored in `config.json` on your computer and never shown again. A small model costs well under a dollar per 1,000 cards.
+- On your own computer: Ollama or LM Studio. Nothing leaves your machine. Suggested sizes: `qwen3:4b` with 8 GB of memory, `qwen3:8b` with 16 GB or a graphics card with 8 GB, `qwen3:14b` with 12 GB of graphics memory.
+
+Only the sentence, the word and its dictionary entries are sent, and only to the provider you chose. The AI may only pick a reading the dictionary lists. When it is unreachable the card keeps the dictionary's meanings and shows a Retry button. Answers are cached, so exporting again never asks twice. The model names in the form are suggestions; providers rename models often.
+
+### Your own dictionaries
+
+Under Settings > Dictionaries you can import dictionaries in Yomitan's format (a `.zip` with `index.json` and `term_bank_N.json` files), such as the Chinese builds Yomitan users share. Words found in them are listed before CC-CEDICT's, in the hover popup and on cards. Dictionaries are grouped by language, and a dictionary only applies to its own language. ytmine does not ship any of these; check the licence of what you import. For Japanese, see Languages above.
+
+### Hints while you mine
+
+The card list shows a few hints from the sentence-mining method: how many sentences you have for each word (three to five, each showing a different use, is a good target), a flag on sentences over 30 characters, and, once you have marked at least 20 words as known, how many other new words a sentence has (ideally none besides the target). Before you export more than 40 cards at once, ytmine asks first, because a big batch turns into a pile of reviews.
 
 Decks are laid out as `<deck name>::Sentences` and `<deck name>::Vocab`, with `<deck name>::Sentences::<channel>` if you split by channel. Notes are tagged `ytmine`, `ytmine::video::<id>` and `ytmine::channel::<name>`, and idioms and sayings also get `ytmine::kind::chengyu` or `ytmine::kind::suyu`, so you can filter by them in Anki's browser. The card styling follows Anki's night mode.
 
 ### Sending cards to Anki
 
-Download .apkg gives you a file to import. The deck and note type IDs are fixed, so importing a newer export updates the same deck and notes instead of making copies.
+Download file gives you an .apkg file to import. The deck and note type IDs are fixed, so importing a newer export updates the same deck and notes instead of making copies.
 
-An export holds only the cards Anki does not have yet: cards you have never exported, and cards you edited in ytmine after exporting them. The card list shows the same cards. Tick "include cards already exported" to see and export all of them. A card counts as exported once its .apkg is downloaded, even if you never import the file, so import each download you make. A vocab note always lists every sentence you mined for that word, even when only one of them is new.
+An export holds only the cards Anki does not have yet: cards you have never exported, and cards you edited in ytmine after exporting them. The card list shows the same cards. Tick "also cards Anki already has" to see and export all of them. A card counts as exported once its .apkg is downloaded, even if you never import the file, so import each download you make. A vocab note always lists every sentence you mined for that word, even when only one of them is new.
 
-Send to Anki makes the same file and asks Anki to import it through the [AnkiConnect](https://ankiweb.net/shared/info/2055492159) add-on (code 2055492159). Anki must be running. Both routes use the same note types and the same note IDs, so you can use either one, or both, without getting duplicates. Anki reads the file from your disk, so if Anki runs in a sandbox that cannot see it (Flatpak or Snap), Send to Anki reports an error. Use Download .apkg in that case.
+Send to Anki makes the same file and asks Anki to import it through the [AnkiConnect](https://ankiweb.net/shared/info/2055492159) add-on (code 2055492159). Anki must be running. Both routes use the same note types and the same note IDs, so you can use either one, or both, without getting duplicates. Anki reads the file from your disk, so if Anki runs in a sandbox that cannot see it (Flatpak or Snap), Send to Anki reports an error. Use Download file in that case.
+
+#### Into a note type you already have
+
+Under Settings > Anki you can tick "Send into my own note type". Press "Load my note types from Anki", pick a note type and a deck, and say what goes in each field using markers such as `{cloze}`, `{sentence}`, `{word}`, `{reading}`, `{definition}`, `{hint}`, `{nuance}`, `{english}`, `{audio}`, `{screenshot}`, `{context_before}` and `{context_after}` (the dialog lists them all, and guesses a first mapping from the field names). Send to Anki then adds notes to that note type with AnkiConnect instead of importing ytmine's file, and sending an edited card again updates its note. Download file still uses ytmine's own note types.
 
 Each note in an `.apkg` carries the time the card was mined or last edited in ytmine. When you import a newer export, Anki only replaces notes you have not changed in Anki since then, so your edits in Anki are kept. A vocab note counts as changed when you mine another example for it.
 
@@ -191,8 +243,9 @@ If you used Send to Anki before, those notes were added one by one with random I
 | What | Where |
 | --- | --- |
 | Mined history and cards | `mined_history.json` in your user data directory |
-| Audio clips, exported decks | `media/` and `exports/` in the same directory |
-| Downloaded audio, subtitles, the dictionary and `ytmine.log` | your user cache directory (`ytmine --clear-cache` deletes it) |
+| Audio clips, screenshots, exported decks | `media/` and `exports/` in the same directory |
+| Imported dictionaries | `dictionaries/` in the same directory |
+| Downloaded audio, video for screenshots, subtitles, the CC-CEDICT dictionary, the Japanese word data, cached AI answers and `ytmine.log` | your user cache directory (`ytmine --clear-cache` deletes it) |
 | Caption corrections, words marked as known | `caption_fixes.json` and `known_words.json` in your user data directory |
 | Optional settings, extension pairing token | `config.json`, `pairing_token` and, while ytmine runs, `server.json` in your user config directory |
 
@@ -210,12 +263,19 @@ The exact directories are chosen by [platformdirs](https://pypi.org/project/plat
     "listening": true,
     "reading": true,
     "vocab_recognition": true,
-    "vocab_production": false
-  }
+    "vocab_production": false,
+    "cloze": false
+  },
+  "cloze_layout": "single",
+  "cloze_max_sentences": 6,
+  "screenshots": false,
+  "screenshot_crop": true
 }
 ```
 
-`padding` is the number of seconds of audio added before and after each line. `ankiconnect_url` must point at localhost. `deck_split` is `none`, `channel` or `video`. The card settings in the web page write `card_types` and `deck_split` here.
+The Settings dialog also writes `languages` (`["zh"]`, `["ja"]` or both), `deck_names` (a deck name for Japanese, such as `{"ja": "ytmine Japanese"}`; `deck_name` stays the Mandarin one), `ai` (provider, address, model and API key), `custom_send` and `custom_sends` (your own note type and field mapping, for Chinese and for the other languages) and `dictionaries` here.
+
+`padding` is the number of seconds of audio added before and after each line. `ankiconnect_url` must point at localhost. `deck_split` is `none`, `channel` or `video`. The Settings dialog writes `card_types`, `deck_split` and the cloze and screenshot options here. `cloze_layout` is `single` or `multi`.
 
 ## Browser extension: mine on youtube.com
 
@@ -255,9 +315,9 @@ The hotkeys use letters YouTube does not use, so they do not fight its own short
 
 You can change them in the options page. They do nothing while you are typing in a text box. Mining is mostly by click, so you may never need them.
 
-The toolbar icon opens the list of cards not yet in Anki, with Edit and Delete, plus Download .apkg and Send to Anki.
+The toolbar icon opens the list of cards not yet in Anki, with Edit and Delete, plus Send to Anki and Download file.
 
-On a video that is not in Chinese the extension shows nothing at all. It checks the video's language and caption tracks first, and YouTube's machine-translated Chinese captions on an English video do not count.
+On a video that is not in one of your languages the extension shows nothing at all. It checks the video's language and caption tracks first, and YouTube's machine-translated captions on a video in another language do not count.
 
 If ytmine is not running and you have not turned on `ytmine --browser-start`, the video shows "Start ytmine on your computer". If the extension is not connected yet, the video says so and has an Open ytmine button. Once the ytmine page has opened, the video loads by itself.
 
@@ -273,7 +333,7 @@ If ytmine is not running and you have not turned on `ytmine --browser-start`, th
 ## FAQ
 
 Which videos work?
-Any public video spoken in Chinese that has Chinese manual subtitles or Chinese auto-captions. Videos in other languages are refused even when YouTube offers machine-translated Chinese captions for them, because those are a translation and not what is said. Age-restricted, private and members-only videos will not load. Subtitles that are part of the picture (burned in) cannot be read; the video needs a real caption track.
+Any public video spoken in Mandarin or Japanese (as far as you switched them on) that has manual subtitles or auto-captions in that language. Videos in other languages are refused even when YouTube offers machine-translated captions for them, because those are a translation and not what is said. Age-restricted, private and members-only videos will not load. Subtitles that are part of the picture (burned in) cannot be read; the video needs a real caption track.
 
 The video says "This video is unavailable".
 The owner has blocked it from playing outside YouTube. ytmine switches to the audio it downloaded, so the transcript, hotkeys and mining still work; you just don't see the picture.
@@ -297,10 +357,10 @@ A video will not load and the message mentions yt-dlp.
 Update yt-dlp (see Updating above). If that does not help, YouTube may be rate limiting you. Wait a few minutes and try again.
 
 Does it work for other languages?
-Not yet. Word segmentation, pinyin and cloze live in `src/ytmine/lang/`, behind a small interface, so adding a language is a contained change. See CONTRIBUTING.md.
+Mandarin and Japanese only. Word segmentation, readings and cloze live in `src/ytmine/lang/`, behind a small interface, so adding a language is a contained change. See CONTRIBUTING.md.
 
 What does it send over the network?
-Three things. yt-dlp talks to YouTube to fetch subtitles and audio, and your browser loads the YouTube player (from youtube-nocookie.com) to play the video. The first time you run ytmine it also downloads the CC-CEDICT dictionary (about 4 MB) from mdbg.net into your cache directory. It is kept there and re-checked about every three months. If the download fails, ytmine works without definitions and tries again later. The optional Send to Anki button talks to AnkiConnect on localhost. There is no analytics, telemetry or update check. The server only listens on 127.0.0.1 and rejects requests from other websites. The one exception is the browser extension you pair with it (see above), which has to present the pairing token.
+Three things, plus one you can add. yt-dlp talks to YouTube to fetch subtitles and audio (and a small video copy if you turn screenshots on), and your browser loads the YouTube player (from youtube-nocookie.com) to play the video. When you switch a language on, ytmine also downloads its data into your cache directory: for Mandarin the CC-CEDICT dictionary (about 4 MB) from mdbg.net, which is re-checked about every three months, and for Japanese the Sudachi word data (about 41 MB) from PyPI. The Japanese dictionaries you tick in the setup (JMdict and KANJIDIC by default, from GitHub) are downloaded once and kept. If a download fails, ytmine works without that data and tries again later. The optional Send to Anki button talks to AnkiConnect on localhost. If you set up an AI provider under Settings > Meanings, each mined sentence and its word go to that provider; with Ollama or LM Studio that stays on your computer. There is no analytics, telemetry or update check. The server only listens on 127.0.0.1 and rejects requests from other websites. The one exception is the browser extension you pair with it (see above), which has to present the pairing token.
 
 ## Personal study use only
 
@@ -326,3 +386,5 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for the project layout and how to add a l
 MIT. See [LICENSE](LICENSE).
 
 Dictionary data comes from [CC-CEDICT](https://cc-cedict.org/) (distributed by MDBG), which is licensed under [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/). ytmine downloads it at run time and does not include it in this repository.
+
+The Japanese word data is [SudachiDict](https://github.com/WorksApplications/SudachiDict) by Works Applications, used through [SudachiPy](https://github.com/WorksApplications/SudachiPy), both under the Apache License 2.0. The recommended Japanese dictionaries are [JMdict and KANJIDIC](https://www.edrdg.org/), the property of the Electronic Dictionary Research and Development Group and used under its [licence](https://www.edrdg.org/edrdg/licence.html), in the Yomitan builds from [yomidevs/jmdict-yomitan](https://github.com/yomidevs/jmdict-yomitan). JMnedict is from the same group. Jitendex, JPDB and BCCWJ come from their own publishers under their own terms. ytmine downloads them at run time on your request and does not include any of them in this repository.

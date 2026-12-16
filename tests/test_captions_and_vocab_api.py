@@ -27,7 +27,7 @@ def make_app(tmp_path, fixture_text):
     if not cache_file.exists():
         build_database(fixture_text("cedict_mini.txt"), cache_file)
     services = Services(
-        fetch_video=lambda url, cache: VideoData(
+        fetch_video=lambda url, cache, languages: VideoData(
             "abcdefghijk", "T", 60.0, ZH, "auto-captions (zh)", channel="C"
         ),
         download_audio=lambda vid, cache: audio,

@@ -69,22 +69,33 @@ class CaptionFixes:
 
 
 class KnownWords:
-    """Words marked as known by hand."""
+    """Words marked as known by hand, kept apart for each language."""
 
     def __init__(self, path: Path):
         self.path = path
         self._lock = threading.Lock()
-        words = _read(path).get("words", [])
-        self._words: set[str] = {w for w in words if isinstance(w, str)}
+        data = _read(path)
+        # "words" is the Chinese list, from before there were others.
+        lists = {"zh": data.get("words"), **(data.get("languages") or {})}
+        self._words: dict[str, set[str]] = {
+            lang: {w for w in words if isinstance(w, str)}
+            for lang, words in lists.items()
+            if isinstance(words, list)
+        }
 
-    def all(self) -> set[str]:
+    def all(self, lang: str = "zh") -> set[str]:
         with self._lock:
-            return set(self._words)
+            return set(self._words.get(lang, ()))
 
-    def update(self, words: set[str], known: bool) -> None:
+    def update(self, words: set[str], known: bool, lang: str = "zh") -> None:
         with self._lock:
+            mine = self._words.setdefault(lang, set())
             if known:
-                self._words |= words
+                mine |= words
             else:
-                self._words -= words
-            _write(self.path, {"words": sorted(self._words)})
+                mine -= words
+            data: dict = {"words": sorted(self._words.get("zh", ()))}
+            others = {k: sorted(v) for k, v in self._words.items() if k != "zh"}
+            if others:
+                data["languages"] = others
+            _write(self.path, data)

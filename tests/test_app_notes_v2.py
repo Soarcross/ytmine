@@ -39,10 +39,17 @@ def env(tmp_path, fixture_text, anki):
         cache_dir=tmp_path / "cache",
         ankiconnect_url=anki.url,
         config_file=config_file,
+        card_types={
+            "listening": True,
+            "reading": True,
+            "vocab_recognition": True,
+            "vocab_production": False,
+            "cloze": False,
+        },  # the pre-cloze defaults
     )
     build_database(fixture_text("cedict_mini.txt"), settings.cache_dir / "cedict" / "cedict.sqlite")
     services = Services(
-        fetch_video=lambda url, cache: VideoData(
+        fetch_video=lambda url, cache, languages: VideoData(
             "abcdefghijk", "Test video", 60.0, ZH, "manual (zh-Hans)", channel="Some Channel"
         ),
         download_audio=lambda vid, cache: audio,
@@ -111,6 +118,7 @@ def test_settings_roundtrip_and_persist_to_config_json(env):
         "reading": True,
         "vocab_recognition": True,
         "vocab_production": False,
+        "cloze": False,
     }
     assert defaults["deck_split"] == "none"
     saved = client.put(
@@ -140,7 +148,13 @@ def test_config_json_is_read_back(tmp_path):
     settings._apply_config_file(config)
     assert settings.deck_split == "channel"
     assert settings.card_types["vocab_production"] is True
-    assert settings.card_types["listening"] is True
+    assert settings.card_types["cloze"] is True  # untouched default
+    assert settings.card_types["listening"] is False
+
+
+def test_only_cloze_cards_are_on_by_default(tmp_path):
+    settings = Settings(data_dir=tmp_path, cache_dir=tmp_path)
+    assert [k for k, on in settings.card_types.items() if on] == ["cloze"]
 
 
 @pytest.mark.parametrize(
@@ -188,4 +202,4 @@ def test_send_to_anki_when_anki_refuses_the_file(env, anki):
     anki.import_ok = False
     response = client.post("/api/anki/send", json={})
     assert response.status_code == 502
-    assert "Download .apkg" in response.get_json()["error"]
+    assert "Download file" in response.get_json()["error"]

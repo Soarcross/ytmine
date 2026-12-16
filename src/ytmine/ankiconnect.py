@@ -65,5 +65,5 @@ def import_package(package_path: Path, url: str) -> None:
     if not invoke(url, "importPackage", path=path):
         raise AnkiConnectError(
             "Anki could not import the file. If Anki runs in a sandbox (Flatpak or Snap) it "
-            f"cannot read {path}; use Download .apkg and import it from Anki instead."
+            f"cannot read {path}; use Download file and open it with Anki instead."
         )

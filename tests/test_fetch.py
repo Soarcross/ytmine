@@ -8,10 +8,10 @@ from ytmine.fetch import (
     ZH_AUTO,
     ZH_MANUAL,
     FetchError,
-    chinese_track,
     choose_track,
     parse_video_id,
     probe_video,
+    spoken_track,
     watch_url,
 )
 
@@ -77,7 +77,11 @@ def test_english_prefers_manual_then_auto():
     assert track([], ["en-orig", "en"], "en") == ("en-orig", True)
 
 
-# chinese_track: shapes taken from real yt-dlp metadata (2026-11-16).
+# spoken_track with only Chinese switched on: shapes taken from real yt-dlp metadata (2026-11-16).
+
+
+def chinese_track(i):
+    return spoken_track(i, ("zh",))[1]
 
 
 def info(language=None, manual=(), auto=()):
@@ -143,9 +147,9 @@ def test_chinese_language_codes():
 
 def test_probe_video(monkeypatch):
     monkeypatch.setattr(fetch, "video_info", lambda v: info("en", auto=["en-orig", "zh-Hans"]))
-    assert probe_video(f"https://youtu.be/{VID}") is False
+    assert probe_video(f"https://youtu.be/{VID}") is None
     monkeypatch.setattr(fetch, "video_info", lambda v: info(manual=["zh-Hans"]))
-    assert probe_video(VID) is True
+    assert probe_video(VID) == "zh"
 
 
 def test_video_info_is_cached(monkeypatch):
@@ -181,3 +185,201 @@ def test_probe_video_passes_other_errors_on(monkeypatch):
     monkeypatch.setattr(fetch, "video_info", broken)
     with pytest.raises(FetchError):
         probe_video(VID)
+
+
+# spoken_track with Japanese switched on.
+
+ZH, JA, BOTH = ("zh",), ("ja",), ("zh", "ja")
+
+
+def test_manual_japanese_track():
+    assert spoken_track(info(manual=["ja", "en"], auto=["ja", "en", "zh-Hans"]), JA) == (
+        "ja",
+        ("ja", False),
+    )
+
+
+def test_manual_ja_jp_is_a_japanese_track():
+    assert spoken_track(info(manual=["ja-JP"]), JA)[1] == ("ja-JP", False)
+
+
+def test_japanese_auto_captions_from_speech_recognition():
+    got = spoken_track(info(auto=["ja-orig", "ja", "en", "zh-Hans"]), JA)
+    assert got == ("ja", ("ja-orig", True))
+
+
+def test_machine_translated_japanese_on_an_english_video_is_refused():
+    # speech is English; ja is a translation of it
+    with pytest.raises(FetchError) as exc:
+        spoken_track(info(auto=["en-orig", "en", "ja"]), JA)
+    assert exc.value.code == NOT_CHINESE and exc.value.status == 422
+    assert "machine-translated" in exc.value.hint
+    with pytest.raises(FetchError):
+        spoken_track(info(manual=["en"], auto=["ja", "en"]), JA)
+
+
+def test_declared_language_decides_between_both():
+    assert spoken_track(info("ja", manual=["ja", "zh-Hans"]), BOTH)[0] == "ja"
+    assert spoken_track(info("zh-TW", manual=["ja", "zh-TW"]), BOTH)[0] == "zh"
+
+
+def test_only_zh_refuses_a_japanese_video_and_the_other_way_round():
+    ja_video = info("ja", manual=["ja"], auto=["ja-orig", "ja"])
+    zh_video = info("zh-Hans", manual=["zh-Hans"])
+    for video, only in ((ja_video, ZH), (zh_video, JA)):
+        with pytest.raises(FetchError) as exc:
+            spoken_track(video, only)
+        assert exc.value.code == NOT_CHINESE and exc.value.status == 422
+    assert spoken_track(ja_video, JA)[0] == "ja" and spoken_track(zh_video, ZH)[0] == "zh"
+
+
+def test_declared_language_names_what_is_enabled():
+    with pytest.raises(FetchError) as exc:
+        spoken_track(info("en", manual=["en"]), BOTH)
+    assert "Chinese or Japanese" in exc.value.message
+
+
+def test_both_manual_tracks_without_a_language_are_decided_by_the_recognised_speech():
+    both = {"manual": ["zh-Hans", "ja"]}
+    assert spoken_track(info(auto=["ja-orig", "ja"], **both), BOTH)[0] == "ja"
+    assert spoken_track(info(auto=["zh-orig", "zh-Hans"], **both), BOTH)[0] == "zh"
+
+
+def test_both_manual_tracks_without_speech_data_are_decided_by_kana_in_the_title():
+    def titled(title):
+        return {**info(manual=["zh-Hans", "ja"]), "title": title}
+
+    assert spoken_track(titled("今日のごはん"), BOTH)[0] == "ja"
+    assert spoken_track(titled("今天的饭"), BOTH)[0] == "zh"
+    assert spoken_track(titled("カレーを作る"), BOTH)[0] == "ja"
+    assert spoken_track({**info(manual=["zh-Hans", "ja"]), "title": None}, BOTH)[0] == "zh"
+
+
+def test_a_manual_track_in_the_likelier_language_beats_auto_in_the_other():
+    got = spoken_track(info(manual=["ja"], auto=["zh-orig", "zh-Hans"]), BOTH)
+    assert got[0] == "ja"
+
+
+def test_probe_video_reports_the_language(monkeypatch):
+    monkeypatch.setattr(fetch, "video_info", lambda v: info(manual=["ja"]))
+    assert probe_video(VID, JA) == "ja"
+    assert probe_video(VID, BOTH) == "ja"
+    assert probe_video(VID, ZH) is None
+
+
+def test_no_languages_cannot_match():
+    with pytest.raises(FetchError):
+        spoken_track(info(manual=["ja"]), ())
+
+
+# Titles that give the language away when the video does not declare one.
+
+
+def titled(title, manual=(), auto=()):
+    return {**info(manual=manual, auto=auto), "title": title}
+
+
+def refused(video, languages):
+    with pytest.raises(FetchError) as exc:
+        spoken_track(video, languages)
+    assert exc.value.code == NOT_CHINESE and exc.value.status == 422
+
+
+def test_title_naming_japanese_rules_out_chinese():
+    video = titled("Comprehensible Japanese - Let's learn", manual=["ja", "zh-Hans"])
+    refused(video, ZH)
+    assert spoken_track(video, JA)[0] == "ja"
+    assert spoken_track(video, BOTH)[0] == "ja"
+
+
+def test_kana_title_with_only_chinese_subtitles_is_not_chinese():
+    video = titled("東京Vlog お店の会話", manual=["zh-Hant", "en"])
+    for languages in (ZH, JA, BOTH):
+        refused(video, languages)
+
+
+def test_title_naming_chinese_rules_out_japanese():
+    video = titled("日常生活中文对话", manual=["zh-Hans", "ja"])
+    refused(video, JA)
+    assert spoken_track(video, BOTH)[0] == "zh"
+    assert spoken_track(video, ZH)[0] == "zh"
+
+
+def test_title_naming_neither_or_both_keeps_the_order_of_languages():
+    both_tracks = ["zh-Hans", "ja"]
+    assert spoken_track(titled("Vlog 12", manual=both_tracks), BOTH)[0] == "zh"
+    assert spoken_track(titled("Vlog 12", manual=both_tracks), ("ja", "zh"))[0] == "ja"
+    mixed = titled("Japanese and Chinese for beginners", manual=both_tracks)
+    assert spoken_track(mixed, BOTH)[0] == "zh"
+    assert spoken_track(mixed, ("ja", "zh"))[0] == "ja"
+
+
+def test_recognised_speech_comes_first_and_beats_the_title():
+    video = titled("Vlog 12", manual=["zh-Hans", "ja"], auto=["ja-orig", "ja"])
+    assert spoken_track(video, BOTH)[0] == "ja"
+    # speech names a language, so the title is not consulted
+    video = titled("Comprehensible Japanese", manual=["zh-Hans", "ja"], auto=["zh-orig"])
+    assert spoken_track(video, BOTH)[0] == "zh"
+
+
+def test_a_random_403_is_tried_again(monkeypatch, tmp_path):
+    import yt_dlp
+    from yt_dlp.utils import DownloadError
+
+    calls = []
+
+    class FakeYDL:
+        def __init__(self, options):
+            self.options = options
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def extract_info(self, url, download):
+            calls.append(url)
+            if len(calls) < 3:
+                raise DownloadError("HTTP Error 403: Forbidden")
+            (tmp_path / "abcdefghijk" / "audio.m4a").write_bytes(b"x")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr(fetch.time, "sleep", lambda seconds: None)
+    assert fetch.download_audio("abcdefghijk", tmp_path).name == "audio.m4a"
+    assert len(calls) == 3
+
+
+def test_a_refused_english_track_does_not_stop_the_video(monkeypatch, tmp_path):
+    import yt_dlp
+    from yt_dlp.utils import DownloadError
+
+    info = {
+        "language": "ja",
+        "title": "T",
+        "automatic_captions": {"ja-orig": [{}], "ja": [{}], "en": [{}]},
+    }
+    saved = []
+
+    class FakeYDL:
+        def __init__(self, options):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def extract_info(self, url, download):
+            for name in saved:
+                (tmp_path / "abcdefghijk" / name).write_text("WEBVTT\n", encoding="utf-8")
+            raise DownloadError("Unable to download video subtitles for 'en': HTTP Error 429")
+
+    monkeypatch.setattr(yt_dlp, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr(fetch, "video_info", lambda video_id: info)
+    with pytest.raises(FetchError):  # nothing arrived at all
+        fetch.fetch_video("abcdefghijk", tmp_path, ("ja",))
+    saved.append("abcdefghijk.ja-orig.vtt")
+    data = fetch.fetch_video("abcdefghijk", tmp_path, ("ja",))
+    assert (data.lang, data.en_vtt, data.en_source) == ("ja", None, None)
