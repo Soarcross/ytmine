@@ -5,6 +5,10 @@
 const $ = (id) => document.getElementById(id);
 let cards = [];
 let editingId = null;
+let chosenLang = null; // the language the list shows; remembered between popups
+const LANG_NAMES = { zh: "Chinese", ja: "Japanese" };
+const cardCode = (c) => c.lang || "zh";
+try { chosenLang = localStorage.getItem("ytmine-card-lang"); } catch (e) { /* storage blocked */ }
 
 function say(text, ok) {
   const el = $("message");
@@ -12,6 +16,10 @@ function say(text, ok) {
   el.className = ok === undefined ? "" : ok ? "ok" : "bad";
 }
 const scope = () => ($("all").checked ? "all" : "new");
+// Export only the language on show. With one language in the list there is nothing to scope.
+const scoped = () => chosenLang && !$("lang").hidden;
+const langQuery = () => (scoped() ? `&lang=${chosenLang}` : "");
+const langBody = () => (scoped() ? { lang: chosenLang } : {});
 
 function button(label, onClick, disabled = false, name = null) {
   const b = document.createElement("button");
@@ -34,12 +42,37 @@ async function refresh() {
   render();
 }
 
+function renderSwitch() {
+  const box = $("lang");
+  const codes = Object.keys(LANG_NAMES).filter((code) => cards.some((c) => cardCode(c) === code));
+  // A language with nothing in it gives way to the other one.
+  if (!codes.includes(chosenLang) && codes.length) chosenLang = codes[0];
+  box.hidden = codes.length < 2;
+  box.textContent = "";
+  if (codes.length < 2) return;
+  for (const code of codes) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = `${LANG_NAMES[code]} ${cards.filter((c) => cardCode(c) === code).length}`;
+    b.setAttribute("aria-pressed", String(code === chosenLang));
+    b.addEventListener("click", () => {
+      chosenLang = code;
+      try { localStorage.setItem("ytmine-card-lang", code); } catch (e) { /* storage blocked */ }
+      render();
+    });
+    box.appendChild(b);
+  }
+}
+
 function render() {
-  $("count").textContent = cards.length;
-  $("empty").hidden = cards.length > 0 || $("message").className === "bad";
+  renderSwitch();
+  // With one language only, or an older choice that no longer matches, show everything listed.
+  const shown = cards.filter((c) => !chosenLang || cardCode(c) === chosenLang);
+  $("count").textContent = shown.length;
+  $("empty").hidden = shown.length > 0 || $("message").className === "bad";
   const list = $("cards");
   list.textContent = "";
-  for (const card of cards) {
+  for (const card of shown) {
     const li = document.createElement("li");
     li.appendChild(card.id === editingId ? editForm(card) : view(card));
     list.appendChild(li);
@@ -147,7 +180,7 @@ async function play(card) {
 }
 
 $("download").addEventListener("click", async () => {
-  const reply = await ytmRequest(`/api/export.apkg?scope=${scope()}`, { binary: true });
+  const reply = await ytmRequest(`/api/export.apkg?scope=${scope()}${langQuery()}`, { binary: true });
   if (!reply.ok) {
     say(ytmProblem(reply) || (reply.data && reply.data.error) || "Export failed.", false);
     return;
@@ -178,7 +211,7 @@ function sendMessage(r) {
 
 $("anki").addEventListener("click", async () => {
   try {
-    const r = await ytmJson("/api/anki/send", { method: "POST", body: { scope: scope() } });
+    const r = await ytmJson("/api/anki/send", { method: "POST", body: { scope: scope(), ...langBody() } });
     say(sendMessage(r), true);
     refresh();
   } catch (e) { say(e.message, false); }

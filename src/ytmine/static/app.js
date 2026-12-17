@@ -29,7 +29,8 @@ const state = {
   autoScroll: true,
   target: null, // {idx, ti, text}: word picked as the cloze target
   lastMined: null, // {idx, at}
-  cards: [],
+  cards: [], // every card the server listed, in all languages
+  cardLang: null, // the language the cards panel shows
   editingId: null,
   deleting: new Set(), // cards waiting out their Undo before the server deletes them
   screenshotsOn: false,
@@ -44,6 +45,7 @@ const state = {
 };
 
 const READING_NAMES = { zh: "Pinyin", ja: "Furigana" };
+const LANG_NAMES = { zh: "Chinese", ja: "Japanese" };
 
 // ---------------------------------------------------------------- helpers
 
@@ -143,6 +145,7 @@ function updateReadingLabel() {
 function onLanguagesChanged(languages) {
   state.languages = languages;
   updateReadingLabel();
+  if (state.editingId === null) renderCards(); // the language switch may have to appear or go
 }
 
 function formatTime(seconds) {
@@ -190,10 +193,20 @@ function showVideo(videoId) {
     // hide our caption overlay, so the page has its own button (and the F key) for #stage.
     playerVars: { rel: 0, playsinline: 1, iv_load_policy: 3, fs: 0, origin: location.origin },
     events: {
-      onReady: () => (state.playerReady = true),
+      onReady: () => { state.playerReady = true; hideYouTubeCaptions(); },
+      onApiChange: hideYouTubeCaptions, // fires when the captions module loads
+      onStateChange: (e) => { if (e.data === 1) hideYouTubeCaptions(); },
       onError: (e) => { if (EMBED_BLOCKED.includes(e.data)) setLocalMode(true); },
     },
   });
+}
+
+// ytmine draws its own captions, so YouTube's must not show under them. One call at onReady is
+// not enough: the module can load later, so this also runs on onApiChange and when playback starts.
+function hideYouTubeCaptions() {
+  for (const module of ["captions", "cc"]) {
+    try { state.player.unloadModule(module); } catch (e) { /* module not loaded yet */ }
+  }
 }
 
 // YouTube player error codes meaning "the owner does not allow embedding here".
@@ -503,7 +516,7 @@ function markMined(range, on = true) {
 // {line, text, offset} for a word or expression picked on the video captions.
 // Resolves to the card, or null if the sentence was already mined; throws on other errors.
 async function mineRange(range, target) {
-  const body = { line_index: range.from, line_end: range.to };
+  const body = { line_index: range.from, line_end: range.to, video_id: state.videoId };
   if (target && target.line >= range.from && target.line <= range.to) {
     body.target_line = target.line;
     body.target_text = target.text;
@@ -518,6 +531,7 @@ async function mineRange(range, target) {
     throw e;
   }
   state.cards.unshift(card);
+  state.cardLang = cardCode(card); // the new card must be visible
   renderCards();
   watchPending();
   markMined(range);
@@ -571,10 +585,39 @@ window.addEventListener("keydown", (event) => {
 
 // ---------------------------------------------------------------- cards panel
 
+const cardCode = (c) => c.lang || "zh";
+
+// The cards the panel shows: the chosen language's, minus ones waiting out their Undo.
+function shownCards() {
+  return state.cards.filter((c) => cardCode(c) === state.cardLang && !state.deleting.has(c.id));
+}
+
+function renderLangSwitch() {
+  const box = $("card-lang");
+  const codes = Object.keys(LANG_NAMES).filter(
+    (code) => state.languages.includes(code) || state.cards.some((c) => cardCode(c) === code));
+  if (!state.cardLang || !codes.includes(state.cardLang)) state.cardLang = codes.includes(state.lang) ? state.lang : codes[0] || "zh";
+  const several = codes.length > 1
+    && (state.languages.length > 1 || new Set(state.cards.map(cardCode)).size > 1);
+  box.hidden = !several;
+  box.textContent = "";
+  if (!several) return;
+  for (const code of codes) {
+    const n = state.cards.filter((c) => cardCode(c) === code && !state.deleting.has(c.id)).length;
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = `${LANG_NAMES[code]} ${n}`;
+    b.setAttribute("aria-pressed", String(code === state.cardLang));
+    b.addEventListener("click", () => { state.cardLang = code; renderCards(); });
+    box.appendChild(b);
+  }
+}
+
 function renderCards() {
   const list = $("cards");
   list.textContent = "";
-  const shown = state.cards.filter((c) => !state.deleting.has(c.id));
+  renderLangSwitch();
+  const shown = shownCards();
   $("card-count").textContent = shown.length;
   $("cards-empty").hidden = shown.length > 0;
   for (const card of shown) {
@@ -782,7 +825,7 @@ async function refreshCards() {
 
 // The method suggests 6 to 15 new cards a day; a big batch turns into a review pile.
 function bigBatchOk() {
-  const n = state.cards.length;
+  const n = shownCards().length;
   if (n <= 40) return true;
   return confirm(`This adds ${n} new cards. At 10 to 15 new cards a day that is ${Math.ceil(n / 15)} to ${Math.ceil(n / 10)} days of new cards, and about ${n * 5} reviews over the next week if you study them all at once. Continue?`);
 }
@@ -793,7 +836,7 @@ $("export-btn").addEventListener("click", async () => {
   if (!bigBatchOk()) return;
   const scope = state.sessionAll ? "all" : "new";
   try {
-    const response = await fetch(`/api/export.apkg?scope=${scope}`);
+    const response = await fetch(`/api/export.apkg?scope=${scope}&lang=${state.cardLang}`);
     if (!response.ok) throw new Error((await response.json()).error || "Export failed.");
     const name = /filename="?([^";]+)/.exec(response.headers.get("Content-Disposition") || "")?.[1] || "ytmine.apkg";
     const url = URL.createObjectURL(await response.blob());
@@ -824,7 +867,7 @@ function sendMessage(r) {
 $("anki-btn").addEventListener("click", async () => {
   if (!bigBatchOk()) return;
   try {
-    const r = await api("/api/anki/send", { method: "POST", body: { scope: state.sessionAll ? "all" : "new" } });
+    const r = await api("/api/anki/send", { method: "POST", body: { scope: state.sessionAll ? "all" : "new", lang: state.cardLang } });
     toast(sendMessage(r));
     refreshCards();
   } catch (e) { toast(e.message, true); }
@@ -896,6 +939,9 @@ $("load-form").addEventListener("submit", async (e) => {
     state.lastMined = null;
     state.videoId = data.video_id;
     state.lang = data.lang || "zh";
+    // Not while a card is being edited: the panel keeps showing that card's language, and
+    // Send to Anki must act on the language on show.
+    if (state.editingId === null) state.cardLang = state.lang;
     state.readingName = data.reading_name || READING_NAMES[state.lang] || null;
     updateReadingLabel();
     overlay.setLanguage(state.lang);
@@ -923,6 +969,7 @@ $("load-form").addEventListener("submit", async (e) => {
   } catch (err) {
     $("status").textContent = "";
     toast(err.message, true);
+    if (err.data && err.data.code === "download_failed") showUpdateButton($("status"), err.message);
     if (err.data && err.data.code === "setup_needed" && window.openSetup) window.openSetup();
   } finally {
     button.disabled = false;
@@ -936,6 +983,30 @@ function showStatus() {
     error: `Audio failed: ${state.audioError || "unknown error"}`,
   }[state.audioState] || "";
   $("status").textContent = `${state.statusBase} ${audio}`.trim();
+  if (state.audioState === "error" && state.audioCode === "download_failed") showUpdateButton($("status"));
+}
+
+// An "Update yt-dlp" button beside a download error. Result text replaces the button.
+function showUpdateButton(container, message = null) {
+  if (message) container.textContent = message;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "update-ytdlp";
+  button.textContent = "Update yt-dlp";
+  const result = document.createElement("span");
+  result.className = "update-result";
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    result.textContent = " Updating yt-dlp, this can take a minute…";
+    try {
+      const data = await api("/api/update-ytdlp", { method: "POST" });
+      result.textContent = " " + data.message;
+    } catch (e) {
+      result.textContent = " " + e.message;
+    }
+    button.disabled = false;
+  });
+  container.append(" ", button, result);
 }
 
 async function pollAudio() {
@@ -943,10 +1014,11 @@ async function pollAudio() {
   clearTimeout(pollAudio.timer);
   showStatus();
   let info;
-  try { info = await api("/api/audio-status"); } catch (e) { info = { state: "downloading" }; }
+  try { info = await api(`/api/audio-status?video_id=${encodeURIComponent(videoId)}`); } catch (e) { info = { state: "downloading" }; }
   if (videoId !== state.videoId) return; // another video was loaded meanwhile
   state.audioState = info.state;
   state.audioError = info.error;
+  state.audioCode = info.code;
   showStatus();
   if (info.state === "downloading") pollAudio.timer = setTimeout(pollAudio, 2000);
   else if (info.state === "ready") loadLocalAudio();
@@ -1024,7 +1096,7 @@ const overlay = YtmineOverlay.create({
     const r = state.span;
     if (r) toast(`The card covers lines ${r.from + 1} to ${r.to + 1}. Click a word, or +, to mine it.`);
   },
-  fixLine: (i, text) => api(`/api/lines/${i}`, { method: "PATCH", body: { text } }),
+  fixLine: (i, text) => api(`/api/lines/${i}`, { method: "PATCH", body: { text, video_id: state.videoId } }),
   onLineFixed: (i, line) => {
     state.lines[i] = line;
     const top = $("transcript").scrollTop;

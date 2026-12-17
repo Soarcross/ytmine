@@ -515,6 +515,75 @@ def test_upload_takes_a_language(tmp_path, japanese):
     assert gone["dictionaries"] == []
 
 
+def two_term_dictionaries(tmp_path, client):
+    first = upload(client, ja_stub.jmdict_zip(tmp_path / "a.zip"), lang="ja").get_json()
+    rows = [["食べる", "たべる", "v1", "", 1, ["to dine"], 1, ""]]
+    second = tmp_path / "b.zip"
+    ja_stub.write_zip(second, "Other [test]", term=rows)
+    both = upload(client, second, lang="ja").get_json()
+    return [d["id"] for d in both["dictionaries"]], first
+
+
+def eat_source(client):
+    found = client.get("/api/lookup", query_string={"q": "食べる", "lang": "ja"}).get_json()
+    return found["entries"][0]["source"]
+
+
+def test_dictionaries_can_be_reordered(tmp_path, japanese):
+    _, client, settings = make_app(tmp_path, with_dictionaries=False)
+    ids, _ = two_term_dictionaries(tmp_path, client)
+    assert eat_source(client) == "JMdict [test]"
+    r = client.put("/api/dictionaries/order", json={"lang": "ja", "ids": ids[::-1]})
+    assert r.status_code == 200
+    assert [d["id"] for d in r.get_json()["dictionaries"]] == ids[::-1]
+    assert eat_source(client) == "Other [test]"  # no restart needed
+    saved = json.loads(settings.config_file.read_text())["dictionaries"]
+    assert [d["id"] for d in saved] == ids[::-1]
+    client.put("/api/dictionaries/order", json={"lang": "ja", "ids": ids})
+    assert eat_source(client) == "JMdict [test]"
+
+
+def test_reordering_leaves_other_languages_in_place(tmp_path, japanese):
+    _, client, settings = make_app(tmp_path, with_dictionaries=False)
+    ids, _ = two_term_dictionaries(tmp_path, client)
+    zh = {"id": "zhdict", "title": "ZH", "enabled": True, "entries": 1, "lang": "zh"}
+    settings.dictionaries.insert(1, zh)  # zh sits between the two Japanese ones
+    r = client.put("/api/dictionaries/order", json={"lang": "ja", "ids": ids[::-1]})
+    assert [d["id"] for d in r.get_json()["dictionaries"]] == [ids[1], "zhdict", ids[0]]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"lang": "ja", "ids": "x"},
+        {"lang": "ja", "ids": []},
+        {"lang": "ja", "ids": ["only-one"]},
+        {"lang": "ja", "ids": "DUP"},
+        {"lang": "ja", "ids": "UNKNOWN"},
+        {"lang": "ja", "ids": "OTHER_LANG"},
+        {"lang": "xx", "ids": "ALL"},
+        {"ids": "ALL"},
+        {"lang": "ja"},
+        {"lang": "ja", "ids": [1, 2]},
+    ],
+)
+def test_a_bad_reorder_changes_nothing(tmp_path, japanese, body):
+    _, client, settings = make_app(tmp_path, with_dictionaries=False)
+    ids, _ = two_term_dictionaries(tmp_path, client)
+    settings.dictionaries.append({"id": "zhdict", "title": "ZH", "enabled": True, "lang": "zh"})
+    fill = {
+        "DUP": [ids[0], ids[0]],
+        "UNKNOWN": [ids[0], "nope"],
+        "OTHER_LANG": [ids[0], "zhdict"],
+        "ALL": ids,
+    }
+    if isinstance(body.get("ids"), str) and body["ids"] in fill:
+        body = {**body, "ids": fill[body["ids"]]}
+    r = client.put("/api/dictionaries/order", json=body)
+    assert r.status_code == 400 and r.get_json()["error"]
+    assert [d["id"] for d in settings.dictionaries] == [*ids, "zhdict"]
+
+
 def test_dictionaries_in_downloads_can_be_imported(tmp_path, japanese):
     app, client, settings = make_app(tmp_path, with_dictionaries=False)
     folder = tmp_path / "Downloads"
@@ -631,3 +700,100 @@ def test_japanese_cards_still_list_when_japanese_is_switched_off(tmp_path, japan
     edited = client.patch(f"/api/cards/{card['id']}", json={"english": "Phoned."})
     assert edited.status_code == 200
     assert client.get("/api/export.apkg").status_code == 200
+
+
+# -- scoping by language -------------------------------------------------------------------
+
+
+def two_languages(tmp_path, japanese, anki=None):
+    """A Chinese card from history plus a freshly mined Japanese one."""
+    legacy = {k: v for k, v in ZH_CARD.items() if k != "lang"}  # no lang key counts as zh
+    _, client, _ = make_app(tmp_path, anki, languages=("zh", "ja"), cards=[legacy])
+    mine_telephone(client)
+    return client
+
+
+def listed(client, lang=None):
+    url = "/api/cards" + (f"?lang={lang}" if lang else "")
+    return [c.get("lang", "zh") for c in client.get(url).get_json()["cards"]]
+
+
+def test_card_list_can_be_scoped_to_a_language(tmp_path, japanese):
+    client = two_languages(tmp_path, japanese)
+    assert sorted(listed(client)) == ["ja", "zh"]
+    assert listed(client, "ja") == ["ja"]
+    assert listed(client, "zh") == ["zh"]
+    assert client.get("/api/cards?lang=fr").status_code == 400
+
+
+def test_export_can_be_scoped_and_only_marks_that_language(tmp_path, japanese):
+    client = two_languages(tmp_path, japanese)
+    assert client.get("/api/export.apkg?lang=fr").status_code == 400
+    r = client.get("/api/export.apkg?lang=ja")
+    assert r.status_code == 200 and r.data[:2] == b"PK"
+    assert listed(client) == ["zh"]  # the Chinese card is still waiting
+    r = client.get("/api/export.apkg?lang=ja")
+    assert r.status_code == 400 and "Every card is already in Anki" in r.get_json()["error"]
+    assert client.get("/api/export.apkg?lang=zh").status_code == 200
+    assert listed(client) == []
+
+
+def test_export_says_when_only_that_language_is_empty(tmp_path, japanese):
+    _, client, _ = make_app(tmp_path, languages=("zh", "ja"))
+    mine_telephone(client)
+    r = client.get("/api/export.apkg?lang=zh")
+    assert r.status_code == 400 and "No cards to export" in r.get_json()["error"]
+    assert client.get("/api/export.apkg?lang=ja").status_code == 200
+
+
+def test_send_can_be_scoped_and_only_marks_that_language(tmp_path, japanese, anki):
+    client = two_languages(tmp_path, japanese, anki)
+    assert client.post("/api/anki/send", json={"lang": "fr"}).status_code == 400
+    r = client.post("/api/anki/send", json={"lang": "zh"})
+    assert r.status_code == 200
+    assert listed(client) == ["ja"]
+    again = client.post("/api/anki/send", json={"lang": "zh"})
+    assert again.status_code == 400
+    assert client.post("/api/anki/send", json={"lang": "ja"}).status_code == 200
+    assert listed(client) == []
+
+
+def test_without_lang_everything_is_still_exported(tmp_path, japanese):
+    client = two_languages(tmp_path, japanese)
+    assert client.get("/api/export.apkg").status_code == 200
+    assert listed(client) == []
+
+
+# -- editing a sentence keeps the word's dictionary data in step -----------------------------
+
+STALE_JA = {
+    "id": "abcdefghijk_7000", "lang": "ja", "video_id": "abcdefghijk", "title": "Test video",
+    "start": 7.0, "end": 9.0, "sentence": "電話をかけた", "pinyin": "電話[でんわ]をかけた",
+    "english": "", "target": "かけた", "target_start": 3, "target_base": "ふるい",
+    "target_entries": [{"headword": "古い", "alt_form": "", "reading": "ふるい",
+                        "definitions": ["old"], "kind": "word", "source": "x"}],
+    "target_kind": "word", "audio_file": "ytmine_abcdefghijk_7000.mp3", "session_id": "old",
+    "created_at": "2026-01-01T00:00:00", "note_v": 2, "channel": "", "modified_at": 1.0,
+}  # fmt: skip
+
+
+def test_editing_the_sentence_recomputes_the_base_and_entries(tmp_path, japanese):
+    _, client, _ = make_app(tmp_path, cards=[STALE_JA])
+    edited = client.patch(f"/api/cards/{STALE_JA['id']}", json={"sentence": "電話をかけた。"})
+    card = edited.get_json()
+    assert card["target"] == "かけた" and card["target_base"] == "かける"
+    assert [e["headword"] for e in card["target_entries"]][0] == "掛ける"
+    assert card["parts"] == {"before": "電話を", "target": "かけた", "after": "。"}
+
+
+def test_editing_the_sentence_so_the_word_is_gone_is_refused(tmp_path, japanese):
+    _, client, _ = make_app(tmp_path, cards=[STALE_JA])
+    r = client.patch(f"/api/cards/{STALE_JA['id']}", json={"sentence": "私は学生です。"})
+    assert r.status_code == 400
+    assert client.get("/api/cards?all=1").get_json()["cards"][0]["target_base"] == "ふるい"
+
+
+def test_editing_only_the_english_leaves_the_dictionary_data_alone(tmp_path, japanese):
+    _, client, _ = make_app(tmp_path, cards=[STALE_JA])
+    card = client.patch(f"/api/cards/{STALE_JA['id']}", json={"english": "Called."}).get_json()
+    assert card["target_base"] == "ふるい" and card["target_entries"][0]["headword"] == "古い"

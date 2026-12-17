@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import platformdirs
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
-from ytmine import ai, ankiconnect, cache, catalog, clips, customsend, export
+from ytmine import ai, ankiconnect, cache, catalog, clips, customsend, export, updater
 from ytmine.config import (
     CLOZE_LAYOUTS,
     DECK_SPLITS,
@@ -57,6 +57,7 @@ from ytmine.subtitles import (
 log = logging.getLogger(__name__)
 STATIC_DIR = Path(__file__).parent / "static"
 AUDIO_WAIT_SECONDS = 120
+MAX_KEPT_VIDEOS = 4  # loaded videos the server keeps, so several tabs can work at once
 VIDEO_WAIT_SECONDS = 900  # a screenshot waits this long for the video stream at most
 DICTIONARY_WAIT_SECONDS = 30  # how long /api/load waits for a first-run dictionary download
 MAX_SPAN_LINES = 6  # a card can cover at most this many transcript lines
@@ -88,6 +89,7 @@ class CurrentVideo:
     audio_ready: threading.Event = field(default_factory=threading.Event)
     audio_path: Path | None = None
     audio_error: str | None = None
+    audio_error_code: str | None = None
     originals: dict[int, str] = field(default_factory=dict)  # line index -> caption as downloaded
     # The small video-only stream for screenshots, fetched only when screenshots are on.
     video_ready: threading.Event = field(default_factory=threading.Event)
@@ -134,7 +136,9 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     known = KnownWords(settings.known_path)
     sense_cache = ai.SenseCache(settings.cache_dir / "ai_senses.json")
     session_id = uuid.uuid4().hex[:12]
-    current: dict[str, CurrentVideo | None] = {"video": None}
+    current: dict[str, CurrentVideo | None] = {"video": None}  # the most recently loaded
+    kept: dict[str, CurrentVideo] = {}  # the last few loaded, oldest use first (for several tabs)
+    kept_lock = threading.Lock()
 
     app = Flask(__name__, static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = 300 * 1024 * 1024  # dictionary uploads
@@ -205,18 +209,28 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     def error(message: str, status: int = 400, hint: str | None = None, code: str | None = None):
         return jsonify(error=message, hint=hint, code=code), status
 
-    def wrong_video(body: dict):
-        """An error response if the caller means a different video than the one loaded.
+    def pick_video(wanted):
+        """(video, None) for the video a request means, or (None, 412 response).
 
-        The server keeps one current video. A client that names the video it is showing (the
-        browser extension does) is stopped from mining into whichever video was loaded last.
+        The server keeps the last MAX_KEPT_VIDEOS loaded videos. A client that names its video
+        gets that one; one that names none gets the most recently loaded (or None).
         """
-        wanted, video = body.get("video_id"), current["video"]
-        if wanted and video is not None and wanted != video.data.video_id:
-            return error(
-                "ytmine has a different video loaded now (another tab?). Reload this page.", 412
+        if not wanted:
+            return current["video"], None
+        wanted = str(wanted)
+        with kept_lock:
+            video = kept.get(wanted)
+            if video is not None:
+                kept[wanted] = kept.pop(wanted)  # most recently used
+        if video is None:
+            return None, error(
+                "ytmine no longer has this video loaded (it keeps the last few). Reload this page.",
+                412,
             )
-        return None
+        return video, None
+
+    def card_code(card: dict) -> str:
+        return card.get("lang", "zh")
 
     def card_lang(card: dict) -> Language:
         return module(card.get("lang", "zh"))
@@ -319,7 +333,8 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if not target:
             return {"target_entries": [], "target_kind": "", "target_base": None}
         base = lang.base_form(sentence, target, start)
-        entries = [e.to_dict() for e in lang.card_entries(lang.lookup(target, base))]
+        context = lang.word_context(sentence, target, start)
+        entries = [e.to_dict() for e in lang.card_entries(lang.lookup(target, base, context))]
         return {
             "target_entries": entries,
             "target_kind": top_kind(lang, (e["kind"] for e in entries)) if entries else "",
@@ -327,9 +342,13 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         }
 
     def line_view(
-        line: Line, index: int, lang: Language, covered: list[tuple[float, float]] = ()
+        line: Line,
+        index: int,
+        lang: Language,
+        covered: list[tuple[float, float]] = (),
+        video: CurrentVideo | None = None,
     ) -> dict:
-        video = current["video"]
+        video = video or current["video"]
         return {
             "edited": video is not None and index in video.originals,
             "index": index,
@@ -356,6 +375,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             video.audio_path = services.download_audio(video.data.video_id, settings.cache_dir)
         except FetchError as exc:
             video.audio_error = f"{exc.message} {exc.hint or ''}".strip()
+            video.audio_error_code = exc.code
         except Exception as exc:  # noqa: BLE001 - report anything to the user instead of dying
             log.exception("audio download failed")
             video.audio_error = f"Audio download failed: {exc}"
@@ -430,14 +450,24 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     def check_sense_later(card_id: str) -> None:
         threading.Thread(target=check_sense, args=(card_id,), daemon=True).start()
 
-    def cards_for(scope: str) -> list[dict]:
+    def cards_for(scope: str, lang: str | None = None) -> list[dict]:
         """`new`: cards not exported yet (or edited since). `all`: every card. `session`: this
-        run's cards (older clients ask for it)."""
+        run's cards (older clients ask for it). `lang` keeps one language's cards."""
         if scope == "all":
-            return history.cards()
-        if scope == "session":
-            return history.cards(session_id)
-        return history.unexported()
+            cards = history.cards()
+        elif scope == "session":
+            cards = history.cards(session_id)
+        else:
+            cards = history.unexported()
+        if lang:
+            cards = [c for c in cards if c.get("lang", "zh") == lang]
+        return cards
+
+    def bad_lang(lang):
+        """An error response for a `lang` that is given but unknown, else None."""
+        if lang is None or lang in LANGUAGES:
+            return None
+        return error(f"Unknown language: {lang}.")
 
     # -- pages and status --------------------------------------------------
 
@@ -464,6 +494,16 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         response = jsonify(token=pairing_token)
         response.headers["Cache-Control"] = "no-store"
         return response
+
+    @app.post("/api/update-ytdlp")
+    def update_ytdlp():
+        """Upgrade yt-dlp with pip. Installs software, so only ytmine's own page may ask."""
+        same_page = request.headers.get("Sec-Fetch-Site") == "same-origin"
+        if not same_page or request.headers.get("Sec-Fetch-Mode") == "navigate":
+            abort(403)
+        if updater.busy():
+            return error("An update is already running.", 409)
+        return jsonify(updater.update_ytdlp().as_dict())
 
     @app.post("/api/shutdown")
     def shutdown():
@@ -600,12 +640,17 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             if fixed and fixed != line.text:
                 video.originals[i] = line.text
                 line.text = fixed
-        current["video"] = video
+        with kept_lock:
+            kept.pop(data.video_id, None)  # reloading the same video replaces its entry
+            kept[data.video_id] = video
+            while len(kept) > MAX_KEPT_VIDEOS:
+                del kept[next(iter(kept))]
+            current["video"] = video
         cache.touch(settings.cache_dir, data.video_id)
 
         def prune_cache():
-            loaded = current.get("video")  # may be another video by the time this runs
-            keep = {data.video_id} | ({loaded.data.video_id} if loaded else set())
+            with kept_lock:  # whatever is kept by the time this runs
+                keep = {data.video_id} | set(kept)
             try:
                 cache.prune(settings.cache_dir, keep=keep)
             except Exception:
@@ -627,12 +672,14 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             en_source=data.en_source,
             unpunctuated=unpunctuated,
             dictionary=lang.dictionary_status(),
-            lines=[line_view(line, i, lang, covered) for i, line in enumerate(lines)],
+            lines=[line_view(line, i, lang, covered, video) for i, line in enumerate(lines)],
         )
 
     @app.get("/api/audio-status")
     def audio_status():
-        video = current["video"]
+        video, problem = pick_video(request.args.get("video_id"))
+        if problem is not None:
+            return problem
         if video is None:
             return jsonify(state="none")
         if settings.screenshots and video.video_started and not video.video_ready.is_set():
@@ -645,13 +692,17 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if not video.audio_ready.is_set():
             return jsonify(state="downloading", **extra)
         if video.audio_error:
-            return jsonify(state="error", error=video.audio_error, **extra)
+            return jsonify(
+                state="error", error=video.audio_error, code=video.audio_error_code, **extra
+            )
         return jsonify(state="ready", **extra)
 
     @app.get("/api/audio")
     def current_audio():
         """The full audio track, for playback when YouTube refuses to embed the video."""
-        video = current["video"]
+        video, problem = pick_video(request.args.get("video_id") or request.args.get("v"))
+        if problem is not None:
+            abort(404)
         if video is None or not video.audio_ready.is_set() or video.audio_path is None:
             abort(404)
         return send_file(video.audio_path, conditional=True)
@@ -660,12 +711,12 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     @app.post("/api/mine")
     def mine():
-        video = current["video"]
+        body = request.get_json(silent=True) or {}
+        video, problem = pick_video(body.get("video_id"))
+        if problem is not None:
+            return problem
         if video is None:
             return error("Load a video first.")
-        body = request.get_json(silent=True) or {}
-        if (problem := wrong_video(body)) is not None:
-            return problem
         index = body.get("line_index")
         if not isinstance(index, int) or not 0 <= index < len(video.lines):
             return error("Unknown line.")
@@ -783,7 +834,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     @app.get("/api/cards")
     def list_cards():
         scope = request.args.get("scope", "new")
-        cards = cards_for(scope)
+        lang = request.args.get("lang") or None
+        if problem := bad_lang(lang):
+            return problem
+        cards = cards_for(scope, lang)
         hints = card_hints(cards)
         return jsonify(cards=[card_view(c, hints) for c in reversed(cards)])
 
@@ -823,9 +877,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             changes["target_start"] = None
         retarget = target != (card.get("target") or "")
         if retarget or sentence != card["sentence"]:
-            changes.update(
-                target_info(lang, sentence, target, changes["target_start"]) if retarget else {}
-            )
+            # A new sentence can change the word's base form and the entry that fits it.
+            info = target_info(lang, sentence, target, changes["target_start"])
+            if retarget or info["target_entries"]:  # else keep the meanings the card has
+                changes.update(info)
             changes.update(target_sense=None, sense_state=None, sense_error=None)
         updated = history.update(card_id, changes)
         if (retarget or sentence != card["sentence"]) and target and ai_provider() is not None:
@@ -883,12 +938,12 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     @app.patch("/api/lines/<int:index>")
     def fix_line(index: int):
         """Correct the text of one caption line. Auto-captions often get words wrong."""
-        video = current["video"]
+        body = request.get_json(silent=True) or {}
+        video, problem = pick_video(body.get("video_id"))
+        if problem is not None:
+            return problem
         if video is None or not 0 <= index < len(video.lines):
             return error("Unknown line.", 404)
-        body = request.get_json(silent=True) or {}
-        if (problem := wrong_video(body)) is not None:
-            return problem
         text = body.get("text")
         if not isinstance(text, str) or not text.strip():
             return error("The caption cannot be empty.")
@@ -905,7 +960,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             video.originals[index] = original
             fixes.set(video.data.video_id, key, text)
         line.text = text
-        return jsonify(line_view(line, index, module(video.data.lang)))
+        return jsonify(line_view(line, index, module(video.data.lang), video=video))
 
     # -- mined and known words ---------------------------------------------
 
@@ -1332,6 +1387,33 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
                 return problem
         return dictionaries_view()
 
+    @app.put("/api/dictionaries/order")
+    def order_dictionaries():
+        """Put one language's dictionaries in the given order. The first enabled one decides
+        what goes on cards. `ids` must be exactly that language's dictionaries."""
+        body = request.get_json(silent=True) or {}
+        code, ids = body.get("lang"), body.get("ids")
+        if code not in LANGUAGE_CODES:
+            return error(f"lang must be one of: {', '.join(LANGUAGE_CODES)}.")
+        if not isinstance(ids, list) or not all(isinstance(i, str) for i in ids):
+            return error("ids must be a list of dictionary ids.")
+        with dict_lock:
+            slots = [i for i, d in enumerate(settings.dictionaries) if d.get("lang", "zh") == code]
+            mine = {settings.dictionaries[i]["id"]: settings.dictionaries[i] for i in slots}
+            if len(set(ids)) != len(ids) or set(ids) != set(mine):
+                return error(
+                    "ids must list each of this language's dictionaries once. "
+                    "Reload the page and try again."
+                )
+            before = list(settings.dictionaries)
+            # In place: UserDictionaries shares this list.
+            for slot, dict_id in zip(slots, ids, strict=True):
+                settings.dictionaries[slot] = mine[dict_id]
+            if (problem := save_settings_or_error()) is not None:
+                settings.dictionaries[:] = before
+                return problem
+        return dictionaries_view()
+
     @app.delete("/api/dictionaries/<dict_id>")
     def remove_dictionary(dict_id: str):
         with dict_lock:
@@ -1398,11 +1480,11 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     def deck_names_for(cards: list[dict]) -> dict[str, str]:
         return {code: settings.deck_for(code) for code in {c.get("lang", "zh") for c in cards}}
 
-    def build_export(scope: str, cards: list[dict] | None = None):
+    def build_export(scope: str, cards: list[dict] | None = None, lang: str | None = None):
         """Build the package for `scope`, or return an error response."""
-        cards = cards_for(scope) if cards is None else cards
+        cards = cards_for(scope, lang) if cards is None else cards
         if not cards:
-            if scope == "new" and history.cards():
+            if scope == "new" and [c for c in history.cards() if not lang or card_code(c) == lang]:
                 return (
                     None,
                     None,
@@ -1428,7 +1510,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
 
     @app.get("/api/export.apkg")
     def export_deck():
-        package, card_ids, problem = build_export(request.args.get("scope", "new"))
+        lang = request.args.get("lang") or None
+        if problem := bad_lang(lang):
+            return problem
+        package, card_ids, problem = build_export(request.args.get("scope", "new"), lang=lang)
         if problem:
             return problem
         name = f"ytmine-{time.strftime('%Y%m%d-%H%M%S')}.apkg"
@@ -1468,8 +1553,12 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
     def send_to_anki():
         """Have Anki import the same .apkg the Download button gives you. A language whose
         user set up their own note type is filled into that note type instead."""
-        scope = (request.get_json(silent=True) or {}).get("scope", "new")
-        cards = cards_for(scope)
+        body = request.get_json(silent=True) or {}
+        scope = body.get("scope", "new")
+        lang = body.get("lang") or None
+        if problem := bad_lang(lang):
+            return problem
+        cards = cards_for(scope, lang)
         custom = {
             code: settings.custom_send_for(code)
             for code in {c.get("lang", "zh") for c in cards}
@@ -1480,10 +1569,10 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if not rest and not own:
             if cards:  # only older cards, in a language that sends to the user's own note type
                 return error("No cards to send. Mine a line first.")
-            return build_export(scope, cards)[2]  # says why there is nothing to send
+            return build_export(scope, cards, lang)[2]  # says why there is nothing to send
         package = card_ids = None
         if rest:
-            package, card_ids, problem = build_export(scope, rest)
+            package, card_ids, problem = build_export(scope, rest, lang)
             if problem:
                 return problem
 

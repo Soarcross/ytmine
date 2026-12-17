@@ -154,6 +154,55 @@ def _positions(data) -> list[int]:
     return list(dict.fromkeys(p for p in found if isinstance(p, int) and p >= 0))
 
 
+_FREQUENCY_MODES = {"rank-based": "rank", "occurrence-based": "occurrence"}
+
+# Sudachi's part of speech -> the kinds of entry that agree with it. JMdict's tags are sorted
+# into the same kinds by `_kinds_of`.
+_ACCEPTED = {
+    "動詞": {"verb"}, "名詞": {"noun"}, "代名詞": {"pron", "noun"}, "形容詞": {"adj-i"},
+    "形状詞": {"adj-na"}, "副詞": {"adv"}, "助詞": {"prt"}, "接続詞": {"conj"},
+    "連体詞": {"adj-pn"}, "感動詞": {"int"}, "助動詞": {"aux"}, "接尾辞": {"suf", "noun"},
+    "接頭辞": {"pref"},
+}  # fmt: skip
+_VERB_TAG_RE = re.compile(r"v(1|1-s|2.*|4.*|5.*|k|n|r|z|i|t|s-[a-z])|aux-v")
+_TAG_KINDS = {
+    "pn": "pron", "adj-i": "adj-i", "adj-ix": "adj-i", "adj-na": "adj-na", "adj-t": "adj-na",
+    "adj-f": "adj-na", "adv": "adv", "adv-to": "adv", "prt": "prt", "conj": "conj",
+    "adj-pn": "adj-pn", "int": "int", "aux": "aux", "cop": "aux", "aux-adj": "aux", "suf": "suf",
+    "pref": "pref", "vs": "noun",
+}  # fmt: skip
+
+
+# Dictionaries score several homophones alike, and kana gives no other clue without a frequency
+# dictionary. These are the ones an ordinary sentence most likely means.
+_EVERYDAY = frozenset(
+    "聞く 帰る 住む 会う 取る 書く 買う 着く 泣く 置く 引く 履く 降る 切る 開ける 閉める "
+    "立つ 登る 直す 直る 打つ 貼る 咲く 髪 紙 早い 暑い".split()
+)
+
+
+def _kinds_of(tags: set[str]) -> set[str]:
+    """What a JMdict entry's tags say it is: verb, noun, adj-i, ... (empty without POS tags)."""
+    kinds = set()
+    for tag in tags:
+        if _VERB_TAG_RE.fullmatch(tag):
+            kinds.add("verb")
+        elif tag == "n" or tag.startswith("n-"):
+            kinds.add("noun")
+        elif tag in _TAG_KINDS:
+            kinds.add(_TAG_KINDS[tag])
+    return kinds
+
+
+def _agreement(tags: set[str], pos: str) -> int:
+    """0 if the entry is the kind of word Sudachi saw, 1 if it cannot tell, 2 if it differs."""
+    wanted = _ACCEPTED.get(pos)
+    kinds = _kinds_of(tags)
+    if not wanted or not kinds:
+        return 1 if wanted else 0
+    return 0 if kinds & wanted else 2
+
+
 # -- importing -------------------------------------------------------------------------
 
 
@@ -249,6 +298,7 @@ create table entries (term text, reading text, tags text, score real, defs text)
 create table pitch (term text, reading text, positions text);
 create table frequency (term text, reading text, value real, display text);
 create table kanji (ch text, onyomi text, kunyomi text, meanings text);
+create table meta (key text, value text);
 """
 _INDEXES = """
 create index by_term on entries (term);
@@ -269,6 +319,7 @@ def import_yomitan(zip_path: Path, folder: Path, lang: str | None = None) -> dic
         version = version if isinstance(version, int) else 3
         title = str(index.get("title") or "Imported dictionary")[:100]
         roles = _roles(title, banks)
+        freq_mode = _FREQUENCY_MODES.get(str(index.get("frequencyMode") or ""))
         folder.mkdir(parents=True, exist_ok=True)
         dict_id = uuid.uuid4().hex[:12]
         path = folder / f"{dict_id}.sqlite"
@@ -276,6 +327,8 @@ def import_yomitan(zip_path: Path, folder: Path, lang: str | None = None) -> dic
         count = 0
         try:
             db.executescript(_SCHEMA)
+            if freq_mode:
+                db.execute("insert into meta values ('frequency_mode', ?)", (freq_mode,))
             for name in banks.get("term", []):
                 bank = _read_bank(archive, name)
                 lang = lang or _language_of(index, bank)
@@ -370,11 +423,43 @@ class UserDictionaries:
         if db is not None:
             db.close()
 
+    def _frequency_order(self, terms: set[str]) -> dict[tuple[str, str], float]:
+        """(term, reading) -> sort value (smaller is more frequent), from the first frequency
+        dictionary whose mode (rank or occurrences) was stored at import. {} if there is none."""
+        for item in self.enabled(FREQUENCY):
+            try:
+                mode = self._query(item, "select value from meta where key = 'frequency_mode'", ())
+            except sqlite3.OperationalError:  # imported before the mode was kept
+                continue
+            if not mode:
+                continue
+            sign = 1 if mode[0][0] == "rank" else -1
+            wanted = tuple(terms)
+            rows = self._query(
+                item,
+                "select term, reading, value from frequency where term in "
+                f"({','.join('?' * len(wanted))})",
+                wanted,
+            )
+            order: dict[tuple[str, str], float] = {}
+            for term, reading, value in rows:
+                key = (term, reading or "")
+                order[key] = min(order.get(key, float("inf")), sign * value)
+            return order
+        return {}
+
     def lookup(
-        self, word: str, written: str = "", roles: tuple[str, ...] = (TERMS,)
+        self,
+        word: str,
+        written: str = "",
+        roles: tuple[str, ...] = (TERMS,),
+        pos: str = "",
+        has_object: bool = False,
     ) -> list[Entry]:
         """Entries for `word`. A word in kana also finds the words read that way, with the
-        spelling `written` (the tokenizer's guess) ahead of other homophones."""
+        spelling `written` (the tokenizer's guess) ahead of other homophones. `pos` is the
+        tokenizer's part of speech (動詞...): entries of that kind come first, with verbs that
+        take an object ahead if `has_object`, then the more frequent ones. Nothing is dropped."""
         entries: list[Entry] = []
         by_reading = bool(_KANA_ONLY_RE.fullmatch(word))
         where = "term = ? or reading = ?" if by_reading else "term = ?"
@@ -390,16 +475,30 @@ class UserDictionaries:
                 # Scores below zero mark rare and outdated spellings and readings.
                 rows = [r for r in rows if r[3] >= 0 or (r[0] == written and r[0] != word)]
             grouped: dict[tuple[str, str], tuple[set[str], list[str]]] = {}
+            main_tags: dict[tuple[str, str], set[str]] = {}  # of the first meaning only
             for term, reading, tags, _, defs in rows:
                 seen_tags, seen_defs = grouped.setdefault((term, reading), (set(), []))
                 seen_tags.update((tags or "").split())
+                main_tags.setdefault((term, reading), set(seen_tags))
                 seen_defs.extend(json.loads(defs))
             role = next(iter(item.get("roles") or [TERMS]))
-            # Best first: spelled like this, the likely spelling, words usually written in kana
-            # ("uk"), and otherwise the dictionary's own scores (the sort keeps that order).
+            inf = float("inf")
+            by_pos = by_reading and pos in _ACCEPTED
+            freq = self._frequency_order({t for t, _ in grouped}) if by_pos and grouped else {}
+            # Best first: spelled like this, the likely spelling, the kind of word the sentence
+            # has, words usually written in kana ("uk"), the more frequent, the everyday one, and
+            # otherwise the dictionary's own scores (the sort keeps that order).
             ranked = sorted(
                 grouped.items(),
-                key=lambda g: (g[0][0] != word, g[0][0] != written, "uk" not in g[1][0]),
+                key=lambda g: (
+                    g[0][0] != word,
+                    g[0][0] != written,
+                    _agreement(g[1][0], pos) if by_pos else 0,
+                    has_object and {"vi", "vt"} & main_tags[g[0]] == {"vi"},
+                    "uk" not in g[1][0],
+                    min(freq.get(g[0], inf), freq.get((g[0][0], ""), inf)) if freq else 0,
+                    by_pos and g[0][0] not in _EVERYDAY,
+                ),
             )
             for (term, reading), (tags, defs) in ranked[:MAX_ENTRIES]:
                 unique = tuple(dict.fromkeys(defs))[:12]

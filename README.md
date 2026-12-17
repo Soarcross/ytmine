@@ -93,7 +93,7 @@ pip install .
 
 ### Updating
 
-YouTube changes often, and yt-dlp, the library that talks to it, needs frequent updates. If a video fails to load, run:
+YouTube changes often, and yt-dlp, the library that talks to it, needs frequent updates. If a download fails, the ytmine page shows an Update yt-dlp button. Click it, then quit and restart ytmine. You can also run:
 
 ```bash
 pipx runpip ytmine install -U yt-dlp   # installed with pipx
@@ -208,7 +208,7 @@ Only the sentence, the word and its dictionary entries are sent, and only to the
 
 ### Your own dictionaries
 
-Under Settings > Dictionaries you can import dictionaries in Yomitan's format (a `.zip` with `index.json` and `term_bank_N.json` files), such as the Chinese builds Yomitan users share. Words found in them are listed before CC-CEDICT's, in the hover popup and on cards. Dictionaries are grouped by language, and a dictionary only applies to its own language. ytmine does not ship any of these; check the licence of what you import. For Japanese, see Languages above.
+Under Settings > Dictionaries you can import dictionaries in Yomitan's format (a `.zip` with `index.json` and `term_bank_N.json` files), such as the Chinese builds Yomitan users share. Words found in them are listed before CC-CEDICT's, in the hover popup and on cards. With several dictionaries for one language, the Up and Down buttons set their order, and the first one switched on decides what goes on cards. Dictionaries are grouped by language, and a dictionary only applies to its own language. ytmine does not ship any of these; check the licence of what you import. For Japanese, see Languages above.
 
 ### Hints while you mine
 

@@ -356,7 +356,8 @@ def definition_html(
 
     With one reading the label is dropped when the card already shows that pinyin elsewhere.
     When a sense was picked for this sentence it comes first, marked, and the dictionary's
-    full list follows in a quieter style.
+    full list follows in a quieter style. The space after a reading is real text, because a
+    user's own note type has no styling for `.rd` to keep it off the meaning.
     """
     shown = entries[:4]
     label = always_show_reading or len({e["reading"] for e in shown}) > 1
@@ -364,11 +365,11 @@ def definition_html(
     if sense:
         reading = sense.get("pinyin") or ""
         meaning = sense.get("definition") or sense.get("gloss") or ""
-        rd = f'<span class="rd">{_text(reading)}</span>' if reading else ""
+        rd = f'<span class="rd">{_text(reading)}</span> ' if reading else ""
         rows.append(f'<div class="def chosen">{rd}{_text(meaning)}</div>')
     for entry in shown:
         defs = "; ".join(entry.get("definitions", [])[:6])
-        reading = f'<span class="rd">{_text(entry["reading"])}</span>' if label else ""
+        reading = f'<span class="rd">{_text(entry["reading"])}</span> ' if label else ""
         rows.append(f'<div class="def{" other" if sense else ""}">{reading}{_text(defs)}</div>')
     return "".join(rows)
 

@@ -1,5 +1,8 @@
 """End-to-end tests of the Flask API with the network and ffmpeg faked out."""
 
+import re
+from pathlib import Path
+
 import pytest
 
 from ytmine.app import Services, create_app
@@ -24,7 +27,13 @@ I like studying Chinese.
 def fake_fetch(url, cache_dir, languages):
     if "bad" in url:
         raise FetchError("yt-dlp could not fetch this video: boom", "pip install -U yt-dlp")
-    return VideoData("abcdefghijk", "Test video", 60.0, ZH, "manual (zh-Hans)", EN, "manual (en)")
+    video_id = url.rsplit("/", 1)[-1]  # youtu.be/<id>
+    zh = (
+        ZH.replace("今天天气很好", "今天天气很好" + video_id[-1])
+        if video_id != "abcdefghijk"
+        else ZH
+    )
+    return VideoData(video_id, "Test video", 60.0, zh, "manual (zh-Hans)", EN, "manual (en)")
 
 
 def fake_probe(url, languages):
@@ -298,3 +307,89 @@ def test_load_error_carries_the_not_chinese_code(tmp_path):
     )
     r = app.test_client().post("/api/load", json={"url": "https://youtu.be/abcdefghijk"})
     assert r.status_code == 422 and r.get_json()["code"] == "not_chinese"
+
+
+def load_id(client, video_id):
+    return client.post("/api/load", json={"url": f"https://youtu.be/{video_id}"}).get_json()
+
+
+def test_two_loaded_videos_can_both_be_mined(client):
+    a, b = "aaaaaaaaaaa", "bbbbbbbbbbb"
+    load_id(client, a)
+    load_id(client, b)
+    card_a = client.post("/api/mine", json={"line_index": 0, "video_id": a})
+    card_b = client.post("/api/mine", json={"line_index": 0, "video_id": b})
+    assert card_a.status_code == 201 and card_b.status_code == 409  # same sentence as A
+    card_b = client.post("/api/mine", json={"line_index": 1, "video_id": b})
+    assert card_b.status_code == 201
+    assert card_a.get_json()["video_id"] == a
+    assert card_b.get_json()["video_id"] == b
+    assert card_b.get_json()["sentence"].endswith("b。")
+
+
+def test_fixing_a_line_goes_to_the_named_video(client):
+    a, b = "aaaaaaaaaaa", "bbbbbbbbbbb"
+    load_id(client, a)
+    load_id(client, b)
+    fixed = client.patch("/api/lines/0", json={"text": "改过的字", "video_id": a})
+    assert fixed.status_code == 200 and fixed.get_json()["edited"] is True
+    again = load_id(client, a)
+    assert again["lines"][0]["text"] == "改过的字"
+    assert load_id(client, b)["lines"][0]["text"] != "改过的字"
+
+
+def test_no_video_id_means_the_latest_loaded(client):
+    load_id(client, "aaaaaaaaaaa")
+    load_id(client, "bbbbbbbbbbb")
+    card = client.post("/api/mine", json={"line_index": 1}).get_json()
+    assert card["video_id"] == "bbbbbbbbbbb"
+
+
+def test_audio_and_status_are_per_video(client):
+    a, b = "aaaaaaaaaaa", "bbbbbbbbbbb"
+    load_id(client, a)
+    load_id(client, b)
+    client.post("/api/mine", json={"line_index": 0, "video_id": a})  # waits for the download
+    assert client.get(f"/api/audio-status?video_id={a}").get_json()["state"] == "ready"
+    assert client.get(f"/api/audio?v={a}").data == b"x"
+    assert client.get("/api/audio-status?video_id=zzzzzzzzzzz").status_code == 412
+    assert client.get("/api/audio?v=zzzzzzzzzzz").status_code == 404
+
+
+def test_only_the_last_four_videos_are_kept(client):
+    ids = [c * 11 for c in "abcde"]
+    for video_id in ids:
+        load_id(client, video_id)
+    old = client.post("/api/mine", json={"line_index": 0, "video_id": ids[0]})
+    assert old.status_code == 412
+    for video_id in ids[1:]:
+        assert client.get(f"/api/audio-status?video_id={video_id}").status_code == 200
+
+
+def test_the_least_recently_used_video_is_dropped_first(client):
+    ids = [c * 11 for c in "abcde"]
+    for video_id in ids[:4]:
+        load_id(client, video_id)
+    assert client.get(f"/api/audio-status?video_id={ids[0]}").status_code == 200  # use a
+    load_id(client, ids[4])
+    assert client.get(f"/api/audio-status?video_id={ids[0]}").status_code == 200
+    assert client.get(f"/api/audio-status?video_id={ids[1]}").status_code == 412
+
+
+def test_reloading_a_video_replaces_its_entry(client):
+    load_id(client, "aaaaaaaaaaa")
+    for c in "bcd":
+        load_id(client, c * 11)
+    load_id(client, "aaaaaaaaaaa")  # still four videos
+    for c in "abcd":
+        assert client.get(f"/api/audio-status?video_id={c * 11}").status_code == 200
+
+
+def test_page_scripts_do_not_declare_the_same_name_twice():
+    """The page's scripts share one scope: a const declared in two of them stops the second."""
+    static = Path(__file__).parents[1] / "src" / "ytmine" / "static"
+    names = []
+    for script in ("overlay.js", "app.js", "settings.js"):
+        text = (static / script).read_text(encoding="utf-8")
+        names += re.findall(r"^(?:const|let|class|(?:async )?function) ([\w$]+)", text, re.M)
+    assert sorted(n for n in set(names) if names.count(n) > 1) == []

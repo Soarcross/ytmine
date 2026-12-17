@@ -15,7 +15,7 @@ from itertools import zip_longest
 from pathlib import Path
 from typing import NamedTuple
 
-from ytmine.lang.base import Entry, Language, Span
+from ytmine.lang.base import Entry, Language, Span, WordContext
 from ytmine.lang.sudachi import Morph, SudachiData
 from ytmine.lang.userdict import GRAMMAR, NAMES, TERMS
 
@@ -310,22 +310,48 @@ class Japanese(Language):
 
     # -- dictionary --------------------------------------------------------
 
-    def base_form(self, text: str, target: str, start: int | None = None) -> str | None:
+    def _covered(self, text: str, target: str, start: int | None) -> list[Word]:
+        """The words of `text` that make up `target` (empty if it does not line up)."""
         parts = self.cloze(text, target, start)
         if parts is None:
-            return None
+            return []
         begin, end, at = len(parts.before), len(parts.before) + len(target), 0
         covered = []
         for word in self.words(text):
             if begin <= at and at + len(word.text) <= end:
                 covered.append(word)
             at += len(word.text)
-        if not covered or "".join(w.text for w in covered) != target:
+        return covered if "".join(w.text for w in covered) == target else []
+
+    def word_context(self, text: str, target: str, start: int | None = None) -> WordContext | None:
+        """About the last word of `target` in `text`: its part of speech (動詞...), its spelling
+        if it is the only word, and whether を comes before it in the same clause."""
+        covered = self._covered(text, target, start)
+        if not covered:
+            return None
+        before = self.cloze(text, target, start).before
+        has_object, at = False, 0
+        for word in self.words(text):
+            if at >= len(before):
+                break
+            at += len(word.text)
+            if word.pos == "動詞":
+                has_object = False  # that を belonged to the earlier verb
+            elif word.text == "を" and word.pos == "助詞":
+                has_object = True
+        spelling = covered[-1].norm if len(covered) == 1 else ""
+        return WordContext(covered[-1].pos, spelling, has_object)
+
+    def base_form(self, text: str, target: str, start: int | None = None) -> str | None:
+        covered = self._covered(text, target, start)
+        if not covered:
             return None
         base = "".join(w.text for w in covered[:-1]) + covered[-1].base
         return base if base != target else None
 
-    def lookup(self, word: str, base: str | None = None) -> list[Entry]:
+    def lookup(
+        self, word: str, base: str | None = None, context: WordContext | None = None
+    ) -> list[Entry]:
         dicts = self.user_dictionaries
         if not dicts:
             return []
@@ -333,9 +359,16 @@ class Japanese(Language):
         last = words[-1] if words else None
         guess = "".join(w.text for w in words[:-1]) + last.base if last else word
         written = last.norm if last and len(words) == 1 else ""
+        if context is None:
+            # On its own a kana word is always read as a noun (きく is 菊), so only an inflected
+            # word (きいて) says anything about itself.
+            context = WordContext(last.pos if last and last.inflected else "")
+        else:
+            # The sentence knows better than the word alone, which can be misread (あらう: 蟻).
+            guess, written = base or word, context.spelling
         # The dictionary form first; the form in the sentence for what is listed as it stands.
         for candidate in dict.fromkeys(c for c in (base, guess, word, written) if c):
-            found = dicts.lookup(candidate, written)
+            found = dicts.lookup(candidate, written, pos=context.pos, has_object=context.has_object)
             if found:
                 break
         else:

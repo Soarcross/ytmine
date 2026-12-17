@@ -7,7 +7,7 @@ import re
 import threading
 from pathlib import Path
 
-from ytmine.lang.base import Entry, Language, Span
+from ytmine.lang.base import Entry, Language, Span, WordContext
 from ytmine.lang.cedict import Dictionary
 
 log = logging.getLogger(__name__)
@@ -114,7 +114,9 @@ class Chinese(Language):
             return super().dictionary_status()
         return self._dictionary.status()
 
-    def lookup(self, word: str, base: str | None = None) -> list[Entry]:
+    def lookup(
+        self, word: str, base: str | None = None, context: WordContext | None = None
+    ) -> list[Entry]:
         # Imported dictionaries come first: the user added them on purpose.
         extra = self.user_dictionaries.lookup(word) if self.user_dictionaries else []
         if self._dictionary is None or not self._dictionary.is_ready:

@@ -22,10 +22,14 @@ jobs:
           python-version: ${{ matrix.python }}
           cache: pip
 
-      # Needed only for the test that cuts a real audio clip.
-      # The action supports x64 only; macOS runners are Apple Silicon, so use Homebrew there.
-      - uses: FedericoCarboni/setup-ffmpeg@v3
-        if: runner.os != 'macOS'
+      # Needed only for the test that cuts a real audio clip. It comes from each system's own
+      # package manager, because the setup-ffmpeg action sometimes failed to download it.
+      - name: Install ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y --no-progress
       - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
         run: brew install ffmpeg

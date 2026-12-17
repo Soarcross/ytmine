@@ -168,7 +168,6 @@ $("ai-test").addEventListener("click", async () => {
 
 // ------------------------------------------------------------------ small helpers
 
-const LANG_NAMES = { zh: "Chinese", ja: "Japanese" };
 let setupInfo = null; // GET /api/setup: the languages ytmine knows and what each downloads
 let dictData = null; // GET /api/dictionaries
 let dictTimer = 0;
@@ -294,7 +293,20 @@ function builtInRow(r) {
   return row;
 }
 
-function ownDictRow(d) {
+// Moves one dictionary a place up or down within its language, then puts focus back on the
+// button that was used (the list is redrawn from the server's answer).
+async function moveDictionary(code, ids, index, step, focusKey) {
+  const next = ids.slice();
+  [next[index], next[index + step]] = [next[index + step], next[index]];
+  const data = await dictCall("/api/dictionaries/order", { method: "PUT", body: { lang: code, ids: next } });
+  if (!data) return;
+  const same = $("dict-groups").querySelector(`button[data-move="${focusKey}"]`);
+  // At the end of the list the button just used is disabled; its partner takes the focus.
+  const other = same && same.disabled ? same.parentElement.querySelector("button[data-move]:not(:disabled)") : null;
+  (other || same)?.focus();
+}
+
+function ownDictRow(d, order) {
   const row = h("div", "dict-row");
   const label = h("label", "dict-main");
   const box = document.createElement("input");
@@ -310,7 +322,21 @@ function ownDictRow(d) {
     if (!confirm(`Remove ${d.title}? You can import it again later.`)) return;
     dictCall(`/api/dictionaries/${d.id}`, { method: "DELETE" });
   });
-  row.append(label, remove);
+  const buttons = h("div", "dict-side");
+  if (order && order.ids.length > 1) {
+    const at = order.ids.indexOf(d.id);
+    for (const [step, text, name] of [[-1, "Up", "up"], [1, "Down", "down"]]) {
+      const b = h("button", "", text);
+      b.type = "button";
+      b.dataset.move = `${d.id}:${name}`;
+      b.setAttribute("aria-label", `Move ${d.title} ${name}`);
+      b.disabled = at + step < 0 || at + step >= order.ids.length;
+      b.addEventListener("click", () => moveDictionary(order.code, order.ids, at, step, b.dataset.move));
+      buttons.append(b);
+    }
+  }
+  buttons.append(remove);
+  row.append(label, buttons);
   return row;
 }
 
@@ -351,7 +377,9 @@ function showDictionaries(data) {
     group.append(h("h3", "", langName(code)));
     for (const r of (data.resources || []).filter((x) => x.lang === code)) group.append(builtInRow(r));
     const mine = (data.dictionaries || []).filter((d) => d.lang === code);
-    for (const d of mine) group.append(ownDictRow(d));
+    if (mine.length > 1) group.append(h("div", "hint", "The first one that is switched on decides what goes on cards."));
+    const order = { code, ids: mine.map((d) => d.id) };
+    for (const d of mine) group.append(ownDictRow(d, order));
     const recs = (data.recommended || []).filter((r) => r.lang === code);
     if (recs.length) group.append(h("h4", "", "Recommended downloads"));
     for (const r of recs) group.append(recommendedRow(r));

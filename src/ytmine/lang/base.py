@@ -53,6 +53,14 @@ class Span(NamedTuple):
     entries: tuple[Entry, ...]
 
 
+class WordContext(NamedTuple):
+    """A word as the tokenizer saw it in its sentence (see `Language.word_context`)."""
+
+    pos: str  # the tokenizer's part of speech
+    spelling: str = ""  # the standard spelling of its dictionary form, if it is one word
+    has_object: bool = False  # the sentence gives it a direct object
+
+
 class Language(ABC):
     code: str  # short code stored on each card, e.g. "zh"
     name: str  # human-readable name
@@ -82,11 +90,19 @@ class Language(ABC):
         """Wait up to `timeout` seconds for the dictionary. True if it is usable."""
         return False
 
-    def lookup(self, word: str, base: str | None = None) -> list[Entry]:
+    def word_context(self, text: str, target: str, start: int | None = None) -> WordContext | None:
+        """What the sentence says about `target`, None if the language does not need it.
+        Passed to `lookup` so that homophones written in kana can be told apart."""
+        return None
+
+    def lookup(
+        self, word: str, base: str | None = None, context: WordContext | None = None
+    ) -> list[Entry]:
         """Dictionary entries for `word`. Languages without a dictionary return [].
 
         `base` is the word's dictionary form when the caller knows it from the sentence (see
-        `base_form`). Languages without inflection ignore it.
+        `base_form`). Languages without inflection ignore it, and `context` (see
+        `word_context`).
         """
         return []
 

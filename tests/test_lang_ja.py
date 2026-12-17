@@ -4,7 +4,9 @@ import pytest
 
 import ja_stub
 from ytmine.lang import get_language
+from ytmine.lang.base import WordContext
 from ytmine.lang.ja import Japanese, furigana, hiragana
+from ytmine.lang.userdict import UserDictionaries, import_yomitan
 
 LONG = "昨日は何も食べられなかったので、お腹が空いています。"
 
@@ -289,3 +291,85 @@ def test_a_kana_row_with_a_slip_is_still_dropped():
         "だから　あさは　コップ　いっぱい　の　みずを　のみます"
     )
     assert "\n" not in Japanese().clean_caption(rows)
+
+
+# -- homophones in kana: the part of speech decides ------------------------------------------
+
+HOMOPHONES = [
+    # term, reading, tags, score, meanings
+    ["菊", "きく", "n", 1999800, ["chrysanthemum"]],
+    ["聞く", "きく", "1 v5k vt", 999800, ["to hear", "to listen"]],
+    ["蛙", "かえる", "1 n uk", 1999800, ["frog"]],
+    ["帰る", "かえる", "1 v5r vi", 1999800, ["to return home"]],
+    ["いる", "いる", "v1 vi uk aux-v", 1999800, ["to be"]],
+    ["鋳る", "いる", "v1 vt", 1999800, ["to cast"]],
+    ["居る", "いる", "v1 vi uk", 1999800, ["to be (animate)"]],
+    ["ここ", "ここ", "pn uk", 1999800, ["here"]],
+    ["個々", "ここ", "n adj-no", 1999800, ["individual"]],
+    ["うち", "うち", "n", 1999800, ["inside"]],
+    ["家", "うち", "n uk", 1999700, ["house"]],
+]
+
+
+@pytest.fixture
+def kana(tmp_path):
+    rows = [[t, r, tags, "", s, ja_stub.structured(d), 1, ""] for t, r, tags, s, d in HOMOPHONES]
+    info = import_yomitan(
+        ja_stub.write_zip(tmp_path / "h.zip", "JMdict [h]", term=rows), tmp_path / "d"
+    )
+    lang = Japanese()
+    lang.user_dictionaries = UserDictionaries(tmp_path / "d", [{**info, "enabled": True}], "ja")
+    lang.use_data(ja_stub.StubSudachi())
+    return lang
+
+
+def test_a_kana_verb_is_not_looked_up_as_a_noun(kana):
+    sentence = "音楽をきいています"
+    base = kana.base_form(sentence, "きいています")
+    heads = [e.headword for e in kana.lookup("きいています", base)]
+    assert heads[0] == "聞く" and heads[-1] == "菊"  # the noun stays available, last
+    assert [e.headword for e in kana.lookup("きいています", base, WordContext("動詞"))][0] == "聞く"
+
+
+def test_the_sentence_gives_the_part_of_speech(kana):
+    assert kana.word_context("うちにかえる", "かえる", 3).pos == "動詞"
+    assert kana.word_context("音楽をきいています", "きいています").pos == "動詞"
+    assert kana.word_context("うちにかえる", "うち").pos == "名詞"
+    assert kana.word_context("ここにいる", "ここ").pos == "代名詞"
+    assert kana.word_context("うちにかえる", "ううう") is None
+
+
+def test_a_multi_word_target_follows_its_last_word(kana):
+    assert kana.word_context("音楽をきいています", "音楽をきいています").pos == "動詞"
+    assert kana.word_context("音楽をきいています", "音楽を").pos == "助詞"
+
+
+def test_with_the_sentence_the_noun_is_not_chosen_for_a_verb(kana):
+    verb = kana.lookup("かえる", context=kana.word_context("うちにかえる", "かえる"))
+    assert [e.headword for e in verb] == ["帰る", "蛙"]
+    assert [e.headword for e in kana.lookup("かえる")][0] == "蛙"  # alone, nothing to go by
+
+
+def test_common_kana_words_stay_as_they_are(kana):
+    assert (
+        kana.lookup("いる", context=WordContext("動詞"))[0].headword == "いる"
+    )  # spelled like this first
+    here = kana.lookup("ここ", context=kana.word_context("ここにいる", "ここ"))
+    assert here[0].headword == "ここ"
+    inside = kana.lookup("うち", context=WordContext("名詞"))
+    assert [e.headword for e in inside] == ["うち", "家"]
+
+
+def test_a_lookup_without_the_sentence_only_trusts_an_inflected_word(kana):
+    assert kana.lookup("きいています", "きく")[0].headword == "聞く"
+    assert kana.lookup("きく")[0].headword == "菊"  # a bare word is always read as a noun
+
+
+def test_the_sentence_says_whether_a_verb_has_an_object(kana):
+    assert kana.word_context("音楽をきいています", "きいています").has_object
+    assert not kana.word_context("うちにかえる", "かえる").has_object
+
+
+def test_the_spelling_from_the_sentence_beats_the_word_alone(kana):
+    """Alone, きく is read as 菊; in a sentence Sudachi's own spelling is used."""
+    assert kana.lookup("きく", context=WordContext("動詞", "きく"))[0].headword == "聞く"

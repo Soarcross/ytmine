@@ -42,6 +42,8 @@ class FetchError(Exception):
 # "Not in a language the user mines." The value is from when that was only Chinese, and stays
 # because the browser extension hides its banner on it.
 NOT_CHINESE = "not_chinese"
+# yt-dlp failed to download or extract: updating yt-dlp may fix it.
+DOWNLOAD_FAILED = "download_failed"
 DOWNLOAD_ATTEMPTS = 4
 
 
@@ -269,7 +271,9 @@ def probe_video(url: str, languages=("zh",)) -> str | None:
 
 def _wrap_download_error(exc: Exception) -> FetchError:
     detail = str(exc).replace("ERROR: ", "").strip().splitlines()[-1][:300]
-    return FetchError(f"yt-dlp could not fetch this video: {detail}", UPDATE_HINT)
+    return FetchError(
+        f"yt-dlp could not fetch this video: {detail}", UPDATE_HINT, code=DOWNLOAD_FAILED
+    )
 
 
 def _base_options() -> dict:
@@ -293,6 +297,7 @@ def _find_subtitle_file(directory: Path, video_id: str, lang: str) -> Path:
     raise FetchError(
         f"yt-dlp did not save the '{lang}' subtitles.",
         "YouTube may be rate limiting subtitle downloads. Wait a minute and retry. " + UPDATE_HINT,
+        code=DOWNLOAD_FAILED,
     )
 
 
@@ -390,7 +395,9 @@ def download_audio(video_id: str, cache_dir: Path) -> Path:
     }
     _download_stream(video_id, options)
     if (found := existing()) is None:
-        raise FetchError("yt-dlp finished but no audio file was saved.", UPDATE_HINT)
+        raise FetchError(
+            "yt-dlp finished but no audio file was saved.", UPDATE_HINT, code=DOWNLOAD_FAILED
+        )
     return found
 
 
@@ -416,5 +423,7 @@ def download_video(video_id: str, cache_dir: Path) -> Path:
     }
     _download_stream(video_id, options)
     if (found := existing()) is None:
-        raise FetchError("yt-dlp finished but no video file was saved.", UPDATE_HINT)
+        raise FetchError(
+            "yt-dlp finished but no video file was saved.", UPDATE_HINT, code=DOWNLOAD_FAILED
+        )
     return found

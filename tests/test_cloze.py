@@ -118,7 +118,7 @@ def test_the_chosen_sense_leads_the_definition(tmp_path, media):
     package = build_package([card], media, "D", ExportOptions(**CLOZE_ONLY), lang=ZH)
     notes, *_ = cloze_notes(package, tmp_path)
     assert notes[0]["Definition"].startswith(
-        '<div class="def chosen"><span class="rd">xíng</span>OK'
+        '<div class="def chosen"><span class="rd">xíng</span> OK'
     )
     assert notes[0]["Text"] == "这个办法不{{c1::行::all right}}"
 

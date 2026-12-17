@@ -3,6 +3,7 @@
 
 import io
 import json
+import sqlite3
 import zipfile
 
 import pytest
@@ -322,3 +323,135 @@ def test_a_homophone_is_listed_after_the_written_form_and_kana_words(tmp_path):
     assert [e.headword for e in by_reading][0] == "掛ける"
     assert {e.headword for e in by_reading} == {"掛ける", "賭ける"}
     assert dicts.lookup("空く")[0].reading == "すく"  # best score first
+
+
+# -- part of speech and frequency pick between kana homophones ------------------------------
+
+KIKU = [
+    # term, reading, tags, score
+    ["菊", "きく", "n", 1999800],
+    ["効く", "きく", "1 v5k vi", 999800],
+    ["聞く", "きく", "1 v5k vt", 999800],
+    ["訊く", "きく", "v5k vt", 999800],
+]
+KAERU = [
+    ["変える", "かえる", "1 v1 vt", 1999800],
+    ["蛙", "かえる", "1 n uk", 1999800],
+    ["帰る", "かえる", "1 v5r vi", 1999800],
+    ["返る", "かえる", "1 v5r vi", 1999800],
+]
+
+
+def _terms(tmp_path, rows, title="JMdict [test]"):
+    banks = {"term_bank_1.json": [[t, r, tags, "", s, ["x"], 1, ""] for t, r, tags, s in rows]}
+    return make_zip(tmp_path / f"{title}.zip", {"title": title, "format": 3}, banks)
+
+
+def _homophones(tmp_path, rows, *frequency):
+    """Terms, then frequency dictionaries (each: title, index extras, {term: value})."""
+    zips = [_terms(tmp_path, rows)]
+    for title, extra, values in frequency:
+        meta = [[t, "freq", {"reading": r, "frequency": v}] for (t, r), v in values.items()]
+        zips.append(
+            make_zip(
+                tmp_path / f"{title}.zip",
+                {"title": title, "format": 3, **extra},
+                {"term_meta_bank_1.json": meta},
+            )
+        )
+    listing = [{**import_yomitan(z, tmp_path / "d"), "enabled": True} for z in zips]
+    return UserDictionaries(tmp_path / "d", listing, "ja")
+
+
+def heads(entries):
+    return [e.headword for e in entries]
+
+
+def test_a_verb_comes_before_a_noun_homophone_and_nothing_is_dropped(tmp_path):
+    dicts = _homophones(tmp_path, KIKU)
+    assert heads(dicts.lookup("きく"))[0] == "菊"  # unchanged without a part of speech
+    verbs = heads(dicts.lookup("きく", pos="動詞"))
+    assert verbs[-1] == "菊"
+    assert set(verbs) == {"菊", "効く", "聞く", "訊く"}
+    assert heads(dicts.lookup("きく", pos="名詞"))[0] == "菊"
+
+
+def test_a_noun_marked_usually_kana_does_not_beat_a_verb(tmp_path):
+    dicts = _homophones(tmp_path, KAERU)
+    assert "蛙" not in heads(dicts.lookup("かえる", pos="動詞"))[:3]
+    assert heads(dicts.lookup("かえる", pos="名詞"))[0] == "蛙"
+
+
+def test_usually_kana_still_wins_within_the_same_part_of_speech(tmp_path):
+    rows = [
+        ["要る", "いる", "v5r vi", 1999800],
+        ["居る", "いる", "v1 vi uk", 1999800],
+        ["鋳る", "いる", "v1 vt", 1999800],
+        ["入る", "いる", "v5r vi", 1999800],
+    ]
+    dicts = _homophones(tmp_path, rows)
+    assert heads(dicts.lookup("いる", pos="動詞"))[0] == "居る"
+    assert heads(dicts.lookup("いる", pos="動詞")) == heads(dicts.lookup("いる"))
+
+
+def test_written_with_kanji_keeps_its_order(tmp_path):
+    rows = [["聞く", "きく", "v5k vt", 100], ["聞く", "ぶんく", "n", 900]]
+    dicts = _homophones(tmp_path, rows)
+    assert heads(dicts.lookup("聞く", pos="名詞")) == heads(dicts.lookup("聞く"))
+    assert [e.reading for e in dicts.lookup("聞く", pos="名詞")] == [
+        e.reading for e in dicts.lookup("聞く")
+    ]
+
+
+def test_entries_without_part_of_speech_tags_keep_their_order(tmp_path):
+    rows = [["菊", "きく", "", 100], ["利く", "きく", "", 100]]
+    dicts = _homophones(tmp_path, rows)
+    assert heads(dicts.lookup("きく", pos="動詞")) == heads(dicts.lookup("きく"))
+
+
+def test_frequency_orders_what_is_left_when_the_mode_is_a_rank(tmp_path):
+    ranks = {("返る", "かえる"): 3000, ("変える", "かえる"): 500, ("帰る", "かえる"): 100}
+    dicts = _homophones(tmp_path, KAERU, ("Freq", {"frequencyMode": "rank-based"}, ranks))
+    assert heads(dicts.lookup("かえる", pos="動詞")) == ["帰る", "変える", "返る", "蛙"]
+
+
+def test_a_better_ranked_noun_still_comes_after_the_verbs(tmp_path):
+    ranks = {("蛙", "かえる"): 1, ("帰る", "かえる"): 100, ("変える", "かえる"): 500}
+    dicts = _homophones(tmp_path, KAERU, ("Freq", {"frequencyMode": "rank-based"}, ranks))
+    assert heads(dicts.lookup("かえる", pos="動詞"))[-1] == "蛙"
+
+
+def test_frequency_counted_as_occurrences_puts_the_larger_count_first(tmp_path):
+    counts = {("返る", "かえる"): 30, ("変える", "かえる"): 5000, ("帰る", "かえる"): 900}
+    dicts = _homophones(tmp_path, KAERU, ("Freq", {"frequencyMode": "occurrence-based"}, counts))
+    assert heads(dicts.lookup("かえる", pos="動詞")) == ["変える", "帰る", "返る", "蛙"]
+
+
+def test_frequency_is_ignored_when_the_mode_is_not_stored(tmp_path):
+    ranks = {("返る", "かえる"): 1, ("変える", "かえる"): 500, ("帰る", "かえる"): 1000}
+    dicts = _homophones(tmp_path, KAERU, ("Freq", {}, ranks))
+    assert heads(dicts.lookup("かえる", pos="動詞")) == ["帰る", "変える", "返る", "蛙"]
+
+
+def test_a_dictionary_made_before_the_mode_was_stored_still_works(tmp_path):
+    ranks = {("返る", "かえる"): 1}
+    dicts = _homophones(tmp_path, KAERU, ("Freq", {"frequencyMode": "rank-based"}, ranks))
+    path = tmp_path / "d" / f"{dicts.listing[1]['id']}.sqlite"
+    dicts.forget(dicts.listing[1]["id"])
+    with sqlite3.connect(path) as db:
+        db.execute("drop table meta")
+    assert heads(dicts.lookup("かえる", pos="動詞")) == ["帰る", "変える", "返る", "蛙"]
+
+
+def test_a_direct_object_prefers_verbs_that_take_one(tmp_path):
+    rows = [["帰る", "かえる", "v5r vi", 100], ["変える", "かえる", "v1 vt", 100]]
+    dicts = _homophones(tmp_path, rows)
+    assert heads(dicts.lookup("かえる", pos="動詞", has_object=True)) == ["変える", "帰る"]
+    assert heads(dicts.lookup("かえる", pos="動詞")) == ["帰る", "変える"]
+
+
+def test_the_everyday_homophone_breaks_a_tie(tmp_path):
+    rows = [["澄む", "すむ", "v5m vi", 100], ["住む", "すむ", "v5m vi", 100]]
+    dicts = _homophones(tmp_path, rows)
+    assert heads(dicts.lookup("すむ", pos="動詞")) == ["住む", "澄む"]
+    assert heads(dicts.lookup("すむ", "澄む", pos="動詞")) == ["澄む", "住む"]
