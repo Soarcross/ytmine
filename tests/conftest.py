@@ -16,6 +16,17 @@ def fixture_text():
 
 
 @pytest.fixture(autouse=True)
+def whisper_not_installed(monkeypatch):
+    """Tests behave the same whether or not faster-whisper is installed on this machine.
+
+    Whisper tests pass their own fake backend, which this does not touch.
+    """
+    from ytmine import whisper
+
+    monkeypatch.setattr(whisper.FasterWhisperBackend, "available", lambda self: False)
+
+
+@pytest.fixture(autouse=True)
 def no_network_dictionary(monkeypatch):
     """Tests never download CC-CEDICT. Tests that need a dictionary build one from a fixture."""
     from ytmine.lang import cedict
