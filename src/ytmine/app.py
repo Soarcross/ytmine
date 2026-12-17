@@ -20,17 +20,20 @@ import platformdirs
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
 from ytmine import ai, ankiconnect, cache, catalog, clips, customsend, export, updater
+from ytmine import whisper as whisper_mod
 from ytmine.config import (
     CLOZE_LAYOUTS,
     DECK_SPLITS,
     DEFAULT_CARD_TYPES,
     LANGUAGE_CODES,
     MAX_CLOZE_SENTENCES,
+    WHISPER_MODELS,
     Settings,
 )
 from ytmine.deps import ffmpeg_install_help, find_ffmpeg
 from ytmine.fetch import (
     SPOKEN,
+    WHISPER_HINT,
     FetchError,
     VideoData,
     download_audio,
@@ -72,14 +75,15 @@ KNOWN_WORDS_FOR_HINT = 20  # below this many known words, counting "new" words m
 class Services:
     """The things that touch the outside world, swappable in tests."""
 
-    fetch_video: Callable[[str, Path, tuple], VideoData] = fetch_video
-    probe_video: Callable[[str, tuple], str | None] = probe_video
+    fetch_video: Callable[..., VideoData] = fetch_video
+    probe_video: Callable[..., str | None] = probe_video
     download_audio: Callable[[str, Path], Path] = download_audio
     cut_clip: Callable[..., None] = clips.cut_clip
     download_video: Callable[[str, Path], Path] = download_video
     grab_frame: Callable[..., Path] = clips.grab_frame
     ask_ai: Callable[[ai.Provider, str], str] = ai.complete
     find_ffmpeg: Callable[[], str | None] = find_ffmpeg
+    whisper: whisper_mod.Whisper = whisper_mod.default
 
 
 @dataclass
@@ -96,6 +100,8 @@ class CurrentVideo:
     video_started: bool = False
     video_path: Path | None = None
     video_error: str | None = None
+    # Speech recognition running for a video without captions; `lines` is its list.
+    transcript: whisper_mod.Job | None = None
 
 
 def create_app(settings: Settings | None = None, services: Services | None = None) -> Flask:
@@ -228,6 +234,26 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
                 412,
             )
         return video, None
+
+    def whisper_on() -> bool:
+        return bool(settings.whisper["enabled"]) and services.whisper.available()
+
+    def whisper_args() -> dict:
+        """Extra arguments for fetch and probe. Passed only when speech recognition is on, so
+        a fetch function that does not know about it is called exactly as before."""
+        if not whisper_on():
+            return {}
+        if settings.whisper.get("replace_auto"):
+            return {"whisper": True, "replace_auto": True}
+        return {"whisper": True}
+
+    def fetch_failure(exc: FetchError):
+        """The error response for a failed fetch. A video without captions gets a pointer to
+        Whisper when it is not in use."""
+        hint = exc.hint
+        if exc.captionless and not whisper_on():
+            hint = f"{hint or ''} {WHISPER_HINT}".strip()
+        return error(exc.message, exc.status, hint, exc.code)
 
     def card_code(card: dict) -> str:
         return card.get("lang", "zh")
@@ -381,6 +407,21 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             video.audio_error = f"Audio download failed: {exc}"
         finally:
             video.audio_ready.set()
+        job = video.transcript
+        if job is None:
+            return
+        if video.audio_path is None:
+            job.fail(video.audio_error or "No audio to transcribe.", video.audio_error_code)
+            return
+        services.whisper.start(
+            job,
+            video.audio_path,
+            tuple(settings.languages),
+            settings.whisper["model"],
+            settings.whisper_models_dir,
+            settings.cache_dir,
+            language=video.data.lang if video.data.language_known else None,
+        )
 
     def fetch_video_in_background(video: CurrentVideo) -> None:
         try:
@@ -505,6 +546,17 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             return error("An update is already running.", 409)
         return jsonify(updater.update_ytdlp().as_dict())
 
+    @app.post("/api/whisper/install")
+    def install_whisper():
+        """Install faster-whisper with pip. Installs software, so only ytmine's own page may ask."""
+        same_page = request.headers.get("Sec-Fetch-Site") == "same-origin"
+        if not same_page or request.headers.get("Sec-Fetch-Mode") == "navigate":
+            abort(403)
+        if updater.busy():
+            return error("An install or update is already running.", 409)
+        result = updater.install_whisper()
+        return jsonify(ok=result.ok, message=result.message, restart=result.restart)
+
     @app.post("/api/shutdown")
     def shutdown():
         """Stop the server (`ytmine --stop`). Always needs the token, whoever asks."""
@@ -544,7 +596,19 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if problem:
             return problem
         base = request.args.get("base", "").strip()[:60] or None
-        entries = lang.lookup(query, base)
+        # With the sentence and where the word sits in it, kana homophones are told apart.
+        context = None
+        sentence = request.args.get("sentence", "")
+        start = request.args.get("start", type=int)
+        if (
+            sentence
+            and len(sentence) <= 300
+            and start is not None
+            and start >= 0
+            and sentence.startswith(query, start)
+        ):
+            context = lang.word_context(sentence, query, start)
+        entries = lang.lookup(query, base, context)
         return jsonify(
             query=query,
             entries=[e.to_dict() for e in entries],
@@ -566,10 +630,11 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if not settings.languages:
             return jsonify(chinese=False, language=None)
         try:
-            code = services.probe_video(url, tuple(settings.languages))
+            code = services.probe_video(url, tuple(settings.languages), **whisper_args())
         except FetchError as exc:
             return error(exc.message, exc.status, exc.hint, exc.code)
-        return jsonify(chinese=code is not None, language=code)
+        # "" means no captions and an unknown language: Whisper listens and decides.
+        return jsonify(chinese=code is not None, language=code or None)
 
     def data_problem(lang: Language):
         """An error response if a language's word-splitting data is not there yet, else None."""
@@ -603,43 +668,92 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if not settings.languages:
             return error("Choose the language you are learning first.", 409, code="setup_needed")
         try:
-            data = services.fetch_video(url, settings.cache_dir, tuple(settings.languages))
+            data = services.fetch_video(
+                url, settings.cache_dir, tuple(settings.languages), **whisper_args()
+            )
         except FetchError as exc:
-            return error(exc.message, exc.status, exc.hint, exc.code)
+            return fetch_failure(exc)
 
+        job = None
+        saved_transcript = None
+        transcribing = False
+        if data.needs_transcript:
+            job = services.whisper.job(data.video_id)
+            if job is None or job.state == "error":
+                path = whisper_mod.cache_file(
+                    settings.cache_dir,
+                    data.video_id,
+                    services.whisper.model_name(settings.whisper["model"]),
+                )
+                saved_transcript = whisper_mod.read_transcript(path)
+            if saved_transcript is not None:
+                job = None
+                data.target_source = whisper_mod.SOURCE_SAVED
+                if saved_transcript[1] in LANGUAGE_CODES:
+                    data.lang = saved_transcript[1]
+            else:
+                saved_fixes = fixes.for_video(data.video_id)
+
+                def fix_new_line(line: Line, index: int) -> None:
+                    fixed = saved_fixes.get(line_key(line.start))
+                    if fixed and fixed != line.text:
+                        fix_job.originals[index] = line.text
+                        line.text = fixed
+
+                fix_job = job = job or services.whisper.job_for(data.video_id, fix_new_line)
+                job.on_language = lambda code, d=data: setattr(d, "lang", code)
+                if job.language in LANGUAGE_CODES:
+                    data.lang = job.language
+                elif data.language_known:
+                    job.language = data.lang
         # The first run downloads the dictionary. Segmentation depends on it, so give it a moment.
         lang = module(data.lang)
         lang.wait_ready(DICTIONARY_WAIT_SECONDS)
         if (problem := data_problem(lang)) is not None:
             return problem
-        cues = [
-            Cue(cue.start, cue.end, lang.clean_caption(cue.text))
-            for cue in parse_vtt(data.target_vtt)
-        ]
-        unpunctuated = is_unpunctuated(clean_cues(cues, merge=False))
-        lines = clean_cues(
-            cues,
-            continues_after=lang.continues_after,
-            starts_sentence=lang.starts_sentence,
-            comma=lang.comma,
-        )
-        if not lines:
-            return error(f"The {SPOKEN[lang.code].name} subtitles were empty after cleaning.", 422)
-        if data.en_vtt:
-            align_translation(lines, clean_cues(parse_vtt(data.en_vtt), merge=False))
+        unpunctuated = False
+        if job is not None:
+            lines = job.lines  # grows while the recognition runs
+            transcribing = job.running
+            data.target_source = whisper_mod.SOURCE
+        elif saved_transcript is not None:
+            lines = saved_transcript[0]
+            for line in lines:
+                line.text = lang.clean_caption(line.text) or line.text
+        else:
+            cues = [
+                Cue(cue.start, cue.end, lang.clean_caption(cue.text))
+                for cue in parse_vtt(data.target_vtt)
+            ]
+            unpunctuated = is_unpunctuated(clean_cues(cues, merge=False))
+            lines = clean_cues(
+                cues,
+                continues_after=lang.continues_after,
+                starts_sentence=lang.starts_sentence,
+                comma=lang.comma,
+            )
+            if not lines:
+                return error(
+                    f"The {SPOKEN[lang.code].name} subtitles were empty after cleaning.", 422
+                )
+            if data.en_vtt:
+                align_translation(lines, clean_cues(parse_vtt(data.en_vtt), merge=False))
 
         # A multi-line card matches no single line's text, so also mark lines by time.
         covered = [
             (c["start"], c["end"]) for c in history.cards() if c.get("video_id") == data.video_id
         ]
-        video = CurrentVideo(data=data, lines=lines)
-        # Re-apply corrections the user made to this video's captions earlier.
-        saved = fixes.for_video(data.video_id)
-        for i, line in enumerate(lines):
-            fixed = saved.get(line_key(line.start))
-            if fixed and fixed != line.text:
-                video.originals[i] = line.text
-                line.text = fixed
+        video = CurrentVideo(data=data, lines=lines, transcript=job)
+        if job is not None:
+            video.originals = job.originals
+        else:
+            # Re-apply corrections the user made to this video's captions earlier.
+            saved = fixes.for_video(data.video_id)
+            for i, line in enumerate(lines):
+                fixed = saved.get(line_key(line.start))
+                if fixed and fixed != line.text:
+                    video.originals[i] = line.text
+                    line.text = fixed
         with kept_lock:
             kept.pop(data.video_id, None)  # reloading the same video replaces its entry
             kept[data.video_id] = video
@@ -671,8 +785,41 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
             zh_source=data.target_source,
             en_source=data.en_source,
             unpunctuated=unpunctuated,
+            transcribing=transcribing,
             dictionary=lang.dictionary_status(),
-            lines=[line_view(line, i, lang, covered, video) for i, line in enumerate(lines)],
+            lines=[line_view(line, i, lang, covered, video) for i, line in enumerate(list(lines))],
+        )
+
+    @app.get("/api/transcript")
+    def transcript():
+        """Lines the speech recognition has produced so far, from line `from` on."""
+        video, problem = pick_video(request.args.get("video_id"))
+        if problem is not None:
+            return problem
+        if video is None:
+            return error("Load a video first.")
+        try:
+            start = max(0, int(request.args.get("from", 0)))
+        except ValueError:
+            return error("from must be a whole number.")
+        job = video.transcript
+        lang = module(video.data.lang)
+        covered = [
+            (c["start"], c["end"])
+            for c in history.cards()
+            if c.get("video_id") == video.data.video_id
+        ]
+        new = job.tail(start) if job is not None else video.lines[start:]
+        done_seconds = job.done_seconds if job else video.data.duration or 0.0
+        return jsonify(
+            state=job.state if job else "done",
+            lines=[line_view(line, start + i, lang, covered, video) for i, line in enumerate(new)],
+            done_seconds=done_seconds,
+            duration=(job.duration if job and job.duration else video.data.duration),
+            error=job.error if job else None,
+            code=job.error_code if job else None,
+            device=job.device if job else None,
+            lang=video.data.lang,
         )
 
     @app.get("/api/audio-status")
@@ -1042,6 +1189,12 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
                 **{k: v for k, v in settings.ai.items() if k != "api_key"},
                 "has_key": bool(settings.ai.get("api_key")),
             },
+            "whisper": {
+                **settings.whisper,
+                "installed": services.whisper.available(),
+                "device": services.whisper.device(),
+                "models": list(WHISPER_MODELS),
+            },
             "ai_providers": ai.PROVIDERS,
             "custom_send": settings.custom_send,
             "custom_sends": {code: settings.custom_send_for(code) for code in LANGUAGE_CODES},
@@ -1127,6 +1280,23 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
                 return error(problem)
             if new_ai["enabled"] and not (new_ai["base_url"] and new_ai["model"]):
                 return error("Fill in the address and the model before turning the AI on.")
+        new_whisper = dict(settings.whisper)
+        if "whisper" in body:
+            given = body["whisper"]
+            if not isinstance(given, dict):
+                return error("whisper must be an object.")
+            if "enabled" in given:
+                if not isinstance(given["enabled"], bool):
+                    return error("whisper.enabled must be true or false.")
+                new_whisper["enabled"] = given["enabled"]
+            if "replace_auto" in given:
+                if not isinstance(given["replace_auto"], bool):
+                    return error("whisper.replace_auto must be true or false.")
+                new_whisper["replace_auto"] = given["replace_auto"]
+            if "model" in given:
+                if given["model"] not in WHISPER_MODELS:
+                    return error(f"whisper.model must be one of: {', '.join(WHISPER_MODELS)}.")
+                new_whisper["model"] = given["model"]
         send_lang, new_send = "zh", None
         if "custom_send" in body:
             given = body["custom_send"]
@@ -1166,6 +1336,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
         if new_send is not None:
             settings.set_custom_send(send_lang, new_send)
         settings.ai = new_ai
+        settings.whisper = new_whisper
         settings.card_types.update(types)
         settings.deck_split, settings.deck_name = split, deck_name.strip()
         for code, name in new_decks.items():

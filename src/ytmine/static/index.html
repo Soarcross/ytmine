@@ -173,6 +173,20 @@
     <section data-panel="languages" hidden>
       <p class="hint">Pick the languages you mine. Each one has its own word data, dictionaries and cards. Turning one off keeps your cards and downloads.</p>
       <div id="lang-boxes"></div>
+      <h3>Captions for videos without any</h3>
+      <label class="check"><input type="checkbox" id="set-whisper"> <span>Make captions with Whisper, on this computer</span></label>
+      <label class="row" id="whisper-model-row">Model
+        <select id="set-whisper-model">
+          <option value="auto">Automatic (recommended)</option>
+          <option value="small">Fast: small</option>
+          <option value="medium">Better: medium</option>
+          <option value="large-v3-turbo">Best: large-v3-turbo</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="set-whisper-auto"> <span>Also use Whisper instead of YouTube's auto-captions, which it usually beats. Subtitles the uploader wrote are always kept.</span></label>
+      <p class="hint" id="whisper-status"></p>
+      <div class="actions"><button type="button" id="whisper-install" hidden>Install Whisper</button></div>
+      <p class="hint">Whisper is a free speech recognizer that runs on your computer. It is not part of the normal install; the button above adds it, or see <a href="https://github.com/Soarcross/ytmine#captions-with-whisper" target="_blank" rel="noopener">the setup guide</a>. The model downloads once (about 0.5 to 1.6 GB). The audio never leaves your computer.</p>
     </section>
 
     <section data-panel="dictionaries" hidden>

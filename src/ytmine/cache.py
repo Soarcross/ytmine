@@ -15,10 +15,13 @@ from collections.abc import Iterable
 from pathlib import Path
 
 ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{11}")
-KEEP_ON_CLEAR = ("cedict", "sudachi")  # language data: slow to download, never pruned
+# Language data and speech models: slow to download, never pruned.
+KEEP_ON_CLEAR = ("cedict", "sudachi", "whisper-models")
 
 
 def _is_download(name: str, video_id: str) -> bool:
+    if name.startswith("whisper-") and name.endswith(".json"):
+        return True  # a saved transcript goes with the folder
     return name.startswith(("audio.", "video.")) or (
         name.startswith(video_id + ".") and name.endswith(".vtt")
     )

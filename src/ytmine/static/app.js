@@ -312,7 +312,17 @@ function indexAt(t) {
 function renderTranscript() {
   const box = $("transcript");
   box.textContent = "";
-  state.lineEls = state.lines.map((line) => {
+  state.lineEls = [];
+  appendTranscriptRows(state.lines);
+  state.highlighted = null;
+  updateHighlight();
+}
+
+// Adds rows for these lines at the end. Rows already shown, the scroll position and the
+// selection stay as they are, which is what live captions need.
+function appendTranscriptRows(lines) {
+  const box = $("transcript");
+  for (const line of lines) {
     const el = document.createElement("div");
     el.className = "line" + (line.mined ? " mined" : "");
     el.dataset.idx = line.index;
@@ -343,10 +353,8 @@ function renderTranscript() {
     }
     el.append(time, body);
     box.appendChild(el);
-    return el;
-  });
-  state.highlighted = null;
-  updateHighlight();
+    state.lineEls.push(el);
+  }
 }
 
 function updateHighlight() {
@@ -946,6 +954,7 @@ $("load-form").addEventListener("submit", async (e) => {
     updateReadingLabel();
     overlay.setLanguage(state.lang);
     clearTarget();
+    stopTranscribing();
     renderTranscript();
     setAutoScroll(true);
     overlay.setLines(state.lines);
@@ -963,6 +972,10 @@ $("load-form").addEventListener("submit", async (e) => {
           "so there are no definitions or idiom highlights."
         : "");
     state.audioState = "downloading";
+    if (data.transcribing) {
+      state.statusBase = `${data.title}: no captions on YouTube.`;
+      startTranscribing(data.title);
+    }
     pollAudio();
     showVideo(data.video_id);
     refreshCards();
@@ -982,7 +995,7 @@ function showStatus() {
     ready: "Audio ready.",
     error: `Audio failed: ${state.audioError || "unknown error"}`,
   }[state.audioState] || "";
-  $("status").textContent = `${state.statusBase} ${audio}`.trim();
+  $("status").textContent = `${state.statusBase} ${transcribeText()} ${audio}`.replace(/\s+/g, " ").trim();
   if (state.audioState === "error" && state.audioCode === "download_failed") showUpdateButton($("status"));
 }
 
@@ -1022,6 +1035,103 @@ async function pollAudio() {
   showStatus();
   if (info.state === "downloading") pollAudio.timer = setTimeout(pollAudio, 2000);
   else if (info.state === "ready") loadLocalAudio();
+}
+
+// ---- live captions from Whisper (videos without any)
+
+const TRANSCRIBE_POLL_MS = 1500;
+
+function stopTranscribing() {
+  clearTimeout(pollTranscript.timer);
+  state.transcribe = null;
+}
+
+function startTranscribing(title) {
+  state.transcribe = { title, state: "waiting_audio", done: 0, duration: null, device: null, error: null };
+  const box = $("transcript");
+  const note = document.createElement("div");
+  note.className = "empty";
+  note.id = "transcribe-empty";
+  const p = document.createElement("p");
+  p.textContent = "This video has no captions. ytmine is making them with Whisper on your computer. " +
+    "The video plays now, and the lines appear here as they are ready.";
+  note.appendChild(p);
+  if (!state.lines.length) box.appendChild(note);
+  pollTranscript.timer = setTimeout(pollTranscript, 300);
+}
+
+function clock(seconds) {
+  const s = Math.max(0, Math.round(seconds || 0));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function transcribeText() {
+  const t = state.transcribe;
+  if (!t) return "";
+  const where = t.device === "cuda" ? " (on your graphics card)" : t.device === "cpu" ? " (on the processor)" : "";
+  switch (t.state) {
+    case "waiting_audio": return "Making captions with Whisper: waiting for the audio to download…";
+    case "loading_model": return "Making captions with Whisper: loading the model…";
+    case "downloading_model":
+      return "Making captions with Whisper: downloading the speech model. This happens once and can take a few minutes…";
+    case "running":
+      return `Making captions with Whisper${where}: ${clock(t.done)}` + (t.duration ? ` of ${clock(t.duration)}` : "") + " done.";
+    case "done": return "Captions made with Whisper.";
+    case "error": return `Whisper could not make captions: ${t.error || "unknown error"}`;
+  }
+  return "";
+}
+
+async function pollTranscript() {
+  const videoId = state.videoId;
+  clearTimeout(pollTranscript.timer);
+  if (!state.transcribe) return;
+  let info = null;
+  try {
+    info = await api(`/api/transcript?video_id=${encodeURIComponent(videoId)}&from=${state.lines.length}`);
+  } catch (e) {
+    if (videoId !== state.videoId || !state.transcribe) return;
+    if (e.status === 412) { state.transcribe = null; showStatus(); return; }
+  }
+  if (videoId !== state.videoId || !state.transcribe) return; // another video was loaded meanwhile
+  if (info) {
+    // Whisper can hear a language other than the one guessed from the title.
+    if (info.lang && info.lang !== state.lang) {
+      state.lang = info.lang;
+      state.readingName = READING_NAMES[state.lang] || null;
+      updateReadingLabel();
+      overlay.setLanguage(state.lang);
+      if (state.editingId === null) { state.cardLang = state.lang; renderCards(); }
+    }
+    const fresh = info.lines || [];
+    if (fresh.length) {
+      document.getElementById("transcribe-empty")?.remove();
+      state.lines.push(...fresh);
+      state.starts.push(...fresh.map((l) => l.start));
+      appendTranscriptRows(fresh);
+      overlay.addLines(fresh);
+    }
+    Object.assign(state.transcribe, {
+      state: info.state, done: info.done_seconds, duration: info.duration,
+      device: info.device, error: info.error,
+    });
+    if (info.state === "done" || info.state === "error") {
+      document.getElementById("transcribe-empty")?.remove();
+      if (info.state === "done") {
+        const title = state.transcribe.title;
+        if (state.lines.length) {
+          state.statusBase = `${title}: ${state.lines.length} lines from Whisper.`;
+          state.transcribe = null;
+        } else {
+          Object.assign(state.transcribe, { state: "error", error: "no speech was found" });
+        }
+      }
+      showStatus();
+      return;
+    }
+  }
+  showStatus();
+  pollTranscript.timer = setTimeout(pollTranscript, TRANSCRIBE_POLL_MS);
 }
 
 async function init() {
@@ -1082,8 +1192,9 @@ const overlay = YtmineOverlay.create({
   pause: () => activePlayer()?.pauseVideo(),
   play: () => activePlayer()?.playVideo(),
   lang: "zh",
-  lookup: (q, base) => api(
+  lookup: (q, base, ctx) => api(
     `/api/lookup?q=${encodeURIComponent(q)}${base ? `&base=${encodeURIComponent(base)}` : ""}` +
+    `${ctx ? `&sentence=${encodeURIComponent(ctx.sentence)}&start=${ctx.start}` : ""}` +
     `${state.lang ? `&lang=${state.lang}` : ""}`),
   mine: async ({ from, to, target }) => {
     const card = await mineRange({ from, to }, target);

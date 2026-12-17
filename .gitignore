@@ -27,3 +27,4 @@ mined_history*.json
 *.mp3
 *.vtt
 !tests/fixtures/*.vtt
+dist-extension/

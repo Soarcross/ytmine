@@ -33,6 +33,9 @@ from ytmine.launcher import LauncherError, Places, launch_args, python_for_launc
 HOST_NAME = "io.github.soarcross.ytmine"
 # Fixed by the "key" in extension/manifest.json. Changing that key changes this ID.
 CHROME_EXTENSION_ID = "cgojdfnmlfgkljdokdfdeaahblgkkgpm"
+# IDs the Chrome Web Store (and Edge Add-ons) give the published extension. The owner fills
+# this in after the first upload (see docs/releasing.md). Each ID is allowed with the unpacked one.
+STORE_EXTENSION_IDS: tuple[str, ...] = ()
 FIREFOX_EXTENSION_ID = "ytmine@example.invalid"  # browser_specific_settings in the manifest
 DEFAULT_PORT = 8787
 START_TIMEOUT = 20.0  # seconds to wait for a freshly started server to answer
@@ -174,7 +177,8 @@ def _manifest(script: Path, firefox: bool) -> str:
     if firefox:
         manifest["allowed_extensions"] = [FIREFOX_EXTENSION_ID]
     else:
-        manifest["allowed_origins"] = [f"chrome-extension://{CHROME_EXTENSION_ID}/"]
+        ids = (CHROME_EXTENSION_ID, *STORE_EXTENSION_IDS)
+        manifest["allowed_origins"] = [f"chrome-extension://{i}/" for i in ids]
     return json.dumps(manifest, indent=2) + "\n"
 
 

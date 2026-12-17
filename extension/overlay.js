@@ -11,8 +11,10 @@
  *   getTime()       playback position in seconds, or null
  *   isPlaying()     true / false / null (unknown); pause(); play()
  *   lang            "zh" (default) or "ja"; setLanguage(code) changes it later
- *   lookup(q, base) Promise of {entries, characters, dictionary}. base is the word's dictionary
+ *   lookup(q, base, ctx) Promise of {entries, characters, dictionary}. base is the word's dictionary
  *                   form (Japanese tokens carry one) or undefined, always undefined for expressions.
+ *                   ctx is {sentence, start} (the caption line and q's offset in it) for a plain
+ *                   word, else undefined; Japanese uses it to pick between kana homophones.
  *   mine({from, to, target})  Promise of {card} or {duplicate: true}; target is
  *                   {line, text, offset} or null
  *   extend()        add the next line to the card (Shift+click)
@@ -320,10 +322,10 @@
       return list;
     }
 
-    function lookup(q, base) {
-      const key = `${lang}\u0000${q}\u0000${base || ""}`;
+    function lookup(q, base, ctx) {
+      const key = `${lang}\u0000${q}\u0000${base || ""}` + (ctx ? `\u0000${ctx.start}\u0000${ctx.sentence}` : "");
       if (!cache.has(key)) {
-        cache.set(key, opts.lookup(q, base || undefined).catch(() => ({ entries: [], dictionary: { state: "unavailable" } })));
+        cache.set(key, opts.lookup(q, base || undefined, ctx || undefined).catch(() => ({ entries: [], dictionary: { state: "unavailable" } })));
       }
       return cache.get(key);
     }
@@ -422,7 +424,8 @@
       });
       act.appendChild(knownBtn);
       box.append(head, body, act);
-      lookup(cand.text, cand.expr ? undefined : cand.base).then((res) => {
+      const ctx = cand.expr ? undefined : { sentence: s.lines[cand.line].text, start: cand.start };
+      lookup(cand.text, cand.expr ? undefined : cand.base, ctx).then((res) => {
         if (token !== s.seq) return;
         body.textContent = "";
         body.className = "";
@@ -607,6 +610,8 @@
 
     return {
       setLines(lines) { s.lines = lines; s.version++; s.drawnKey = null; cache.clear(); render(true); },
+      // Lines that arrive later (live captions). Keeps the lookup cache.
+      addLines(more) { if (!more || !more.length) return; s.lines.push(...more); s.version++; render(); },
       update() { render(); },
       refresh() { s.version++; render(); },
       setAutoSource(on) { s.autoSource = on; buildBar(); },

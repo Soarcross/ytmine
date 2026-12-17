@@ -6,7 +6,8 @@ build-backend = "hatchling.build"
 name = "ytmine"
 dynamic = ["version"]
 description = "Sentence-mine Mandarin and Japanese from YouTube videos into Anki, in your browser."
-readme = "README.md"
+readme = { file = "README.md", content-type = "text/markdown" }
+authors = [{ name = "Eason Chen" }]
 license = { file = "LICENSE" }
 requires-python = ">=3.10"
 keywords = ["anki", "mandarin", "chinese", "japanese", "sentence-mining", "youtube", "language-learning"]
@@ -16,7 +17,13 @@ classifiers = [
     "Intended Audience :: Education",
     "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
+    "Natural Language :: Chinese (Simplified)",
+    "Natural Language :: Japanese",
     "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
     "Topic :: Education",
 ]
 dependencies = [
@@ -31,6 +38,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.5"]
+whisper = ["faster-whisper>=1.1", "av<17"]
 
 [project.scripts]
 ytmine = "ytmine.cli:main"
@@ -38,9 +46,14 @@ ytmine = "ytmine.cli:main"
 [project.urls]
 Homepage = "https://github.com/Soarcross/ytmine"
 Issues = "https://github.com/Soarcross/ytmine/issues"
+Source = "https://github.com/Soarcross/ytmine"
+Changelog = "https://github.com/Soarcross/ytmine/releases"
 
 [tool.hatch.version]
 path = "src/ytmine/__init__.py"
+
+[tool.hatch.build.targets.sdist]
+exclude = [".claude", ".github", "docs/research", "dist", "dist-extension", "CLAUDE.md"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/ytmine"]

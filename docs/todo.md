@@ -1,32 +1,35 @@
 # ytmine: what to work on next
 
-Updated 2026-12-16. Most important first. Times are for Claude to build and test each one.
+Updated 2026-12-17. Most important first. Times are for Claude to build and test each one.
 
 | # | Task | Time |
 | --- | --- | --- |
-| 1 | Finish picking the right word for Japanese written in kana | 15 min |
-| 2 | Make ytmine easier to install | 25 min |
-| 3 | Captions by speech recognition (Whisper). Do this last | 1 hour |
+| 1 | Publish: PyPI and the Chrome Web Store (needs the owner's accounts) | 30 min |
+| 2 | Clean up Whisper captions on noisy videos | 30 min |
+| 3 | Kana words that depend on meaning | 20 min |
 
-## 1. Finish picking the right word for Japanese written in kana
+## 1. Publish
 
-Cards now use the part of speech and spelling Sudachi gives the word in its sentence, whether を comes before it, and a short list of everyday words (`_EVERYDAY` in `src/ytmine/lang/userdict.py`). What is left:
+Everything is prepared; the steps that need the owner's accounts are in `docs/releasing.md`.
 
-- The hover popup looks a word up without its sentence, so かえる still shows 蛙 (frog) first, while the card gets 帰る. `/api/lookup` would need the sentence and the word's position, from both `app.js` and the extension.
-- お金がいる gives いる/居る (should be 要る), 友だちにあった gives 有る (should be 会う), この薬はよくきく gives 聞く (should be 効く), and 花がさく gives 作 (should be 咲く). These depend on what the sentence means, so the AI step may be the only fix.
-- AI meanings for Japanese are untested, because no provider was set up.
+- PyPI: add a trusted publisher for `release.yml` (environment `pypi`), create that environment on GitHub, bump the version in `src/ytmine/__init__.py` and `extension/manifest.json`, and push a `v*` tag. The workflow has never run.
+- Chrome Web Store: 5 USD fee, upload the zip from `scripts/package_extension.py`, then add the store's extension ID to `STORE_EXTENSION_IDS` in `nativehost.py` and release again. Edge Add-ons takes the same zip for free.
+- Then change the README install section to `pipx install ytmine`.
 
-## 2. Make ytmine easier to install
+## 2. Whisper captions on noisy videos
 
-New users need a terminal and have to load the extension by hand.
+On a vlog with background music (yCnfxAn0jZM) Whisper misheard several words and produced a few junk lines, such as a lone 的 lasting 0.2 s and a line split in the middle (我怎么 / 说?). Ideas: drop one-character lines shorter than half a second, join a short line onto the next when the gap is small, try `medium` against `large-v3-turbo` on the same video. Not tried yet: Japanese through Whisper, CPU-only machines, macOS, Linux, a video over an hour, and the Install Whisper button with a real pip run.
 
-- README screenshots: `docs/screenshots/` is still empty.
-- PyPI, so that `pipx install ytmine` works. Needs the owner's account.
-- Chrome Web Store. Needs the owner's developer account and Google's review. The store's extension ID may have to be added to `allowed_origins` in `nativehost.py`.
+## 3. Kana words that depend on meaning
 
-## 3. Captions by speech recognition (Whisper)
+お金がいる gives いる/居る (should be 要る), 友だちにあった gives 有る (should be 会う), この薬はよくきく gives 聞く (should be 効く), and 花がさく gives 作 (should be 咲く). Only the sentence's meaning tells these apart, so the AI step may be the only fix. AI meanings for Japanese are untested.
 
-Last on purpose: it is the biggest piece. 3 of 16 Japanese videos from a search had no usable captions, and auto-captions are often wrong. It should be optional, because the model is a large download.
+## Done (2026-12-17)
+
+- Captions by Whisper for videos without any, optional and not installed by default (Settings > Languages > Install Whisper, or the README's Captions with Whisper). Lines appear while it works; on an RTX 5080 laptop an 11-minute video was done 26 s after Load. It can also replace YouTube's auto-captions. The extension follows along.
+- The hover popup looks kana words up with their sentence, so かえる in うちにかえる shows 帰る first.
+- README screenshots.
+- A release workflow for PyPI and GitHub releases, and a script that packs the extension for the stores.
 
 ## Done (2026-12-16)
 

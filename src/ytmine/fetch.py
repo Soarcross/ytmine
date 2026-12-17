@@ -37,7 +37,14 @@ class FetchError(Exception):
         self.hint = hint
         self.status = status
         self.code = code  # machine-readable reason, e.g. "not_chinese"
+        self.captionless = False  # True: a mined language, but no usable captions
 
+
+WHISPER_HINT = (
+    "ytmine can make captions itself with Whisper, a free speech recognizer that runs on your "
+    "computer: see Settings > Languages, or "
+    "https://github.com/Soarcross/ytmine#captions-with-whisper"
+)
 
 # "Not in a language the user mines." The value is from when that was only Chinese, and stays
 # because the browser extension hides its banner on it.
@@ -85,6 +92,10 @@ class VideoData:
     en_source: str | None = None
     channel: str = ""  # uploader name, used for tags and optional subdecks
     lang: str = "zh"
+    # No usable captions: the page transcribes the audio with Whisper while the video plays.
+    needs_transcript: bool = False
+    # False when the language was only a guess; the transcription then listens to the audio.
+    language_known: bool = True
 
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -211,7 +222,7 @@ def spoken_track(info: dict, languages: tuple[str, ...] | list[str] = ("zh",)) -
         if track and not translated:
             return lang, track
         dropped = dropped or track is not None
-    raise FetchError(
+    error = FetchError(
         f"This video has no {_names(languages)} subtitles or auto-captions.",
         "If you can see subtitles in the picture, they are burned into the video and "
         "ytmine cannot read them. Try a video with a CC (closed captions) track."
@@ -223,6 +234,32 @@ def spoken_track(info: dict, languages: tuple[str, ...] | list[str] = ("zh",)) -
         status=422,
         code=NOT_CHINESE,
     )
+    error.captionless = True
+    raise error
+
+
+def whisper_language(info: dict, languages) -> tuple[str, bool] | None:
+    """(language, certain) for a video without usable captions that Whisper could transcribe,
+    or None when the video is in a language the user does not mine.
+
+    Uses the same hints as `spoken_track`. With none of them the first mined language is
+    returned as a guess (`certain` False) and the audio decides later.
+    """
+    declared = info.get("language") or ""
+    if declared:
+        spoken_in = _language_of_code(declared)
+        return (spoken_in, True) if spoken_in in languages else None
+    auto = info.get("automatic_captions") or {}
+    heard = [k[: -len("-orig")] for k in auto if k.endswith("-orig")]
+    if heard:  # YouTube recognised the speech: believe it
+        for code in heard:
+            if (spoken_in := _language_of_code(code)) in languages:
+                return spoken_in, True
+        return None
+    guess = _guess_from_title(info)
+    if guess in languages:
+        return guess, True
+    return (languages[0], False) if languages else None
 
 
 # yt-dlp metadata by video id, so a probe followed by a load asks YouTube only once.
@@ -258,15 +295,19 @@ def video_info(video_id: str) -> dict:
     return info
 
 
-def probe_video(url: str, languages=("zh",)) -> str | None:
+def probe_video(url: str, languages=("zh",), whisper: bool = False) -> str | None:
     """Which of `languages` the video is in and can be loaded for, or None. Raises FetchError on
-    other problems."""
+    other problems. With `whisper`, a video without captions counts too: its language code, or ""
+    when the language is unknown and the audio has to decide."""
+    info = video_info(parse_video_id(url))
     try:
-        return spoken_track(video_info(parse_video_id(url)), languages)[0]
+        return spoken_track(info, languages)[0]
     except FetchError as exc:
-        if exc.code == NOT_CHINESE:
-            return None
-        raise
+        if exc.code != NOT_CHINESE:
+            raise
+        if whisper and (found := whisper_language(info, languages)):
+            return found[0] if found[1] else ""  # "": Whisper will listen and decide
+        return None
 
 
 def _wrap_download_error(exc: Exception) -> FetchError:
@@ -301,8 +342,20 @@ def _find_subtitle_file(directory: Path, video_id: str, lang: str) -> Path:
     )
 
 
-def fetch_video(url: str, cache_dir: Path, languages=("zh",)) -> VideoData:
-    """Fetch video info plus the subtitles in one of `languages` (and, if present, English)."""
+def fetch_video(
+    url: str,
+    cache_dir: Path,
+    languages=("zh",),
+    whisper: bool = False,
+    replace_auto: bool = False,
+) -> VideoData:
+    """Fetch video info plus the subtitles in one of `languages` (and, if present, English).
+
+    With `whisper`, a video that has no usable captions in a language the user mines comes back
+    with `needs_transcript` set and no subtitles, instead of an error. With `replace_auto` too,
+    a video whose best track is YouTube's auto-captions is transcribed as well; manual
+    subtitles are always used as they are.
+    """
     video_id = parse_video_id(url)
     page = watch_url(video_id)
     work_dir = cache_dir / video_id
@@ -316,7 +369,34 @@ def fetch_video(url: str, cache_dir: Path, languages=("zh",)) -> VideoData:
 
     info = video_info(video_id)
     manual, auto = info.get("subtitles") or {}, info.get("automatic_captions") or {}
-    lang, spoken = spoken_track(info, languages)
+    try:
+        lang, spoken = spoken_track(info, languages)
+    except FetchError as exc:
+        found = whisper_language(info, languages) if whisper and exc.code == NOT_CHINESE else None
+        if found is None:
+            raise
+        return VideoData(
+            video_id=video_id,
+            title=info.get("title") or video_id,
+            duration=info.get("duration"),
+            target_vtt="",
+            target_source="Whisper",
+            channel=str(info.get("channel") or info.get("uploader") or ""),
+            lang=found[0],
+            needs_transcript=True,
+            language_known=found[1],
+        )
+    if whisper and replace_auto and spoken.is_auto:
+        return VideoData(
+            video_id=video_id,
+            title=info.get("title") or video_id,
+            duration=info.get("duration"),
+            target_vtt="",
+            target_source="Whisper",
+            channel=str(info.get("channel") or info.get("uploader") or ""),
+            lang=lang,
+            needs_transcript=True,
+        )
     en = choose_track(manual, auto, EN_MANUAL, EN_AUTO, "en")
 
     options = _base_options() | {

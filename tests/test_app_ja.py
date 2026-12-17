@@ -797,3 +797,28 @@ def test_editing_only_the_english_leaves_the_dictionary_data_alone(tmp_path, jap
     _, client, _ = make_app(tmp_path, cards=[STALE_JA])
     card = client.patch(f"/api/cards/{STALE_JA['id']}", json={"english": "Called."}).get_json()
     assert card["target_base"] == "ふるい" and card["target_entries"][0]["headword"] == "古い"
+
+
+def test_lookup_with_the_sentence_tells_kana_homophones_apart(tmp_path, japanese, get_calls):
+    from test_lang_ja import HOMOPHONES
+    from ytmine.lang.userdict import UserDictionaries, import_yomitan
+
+    rows = [[t, r, tags, "", s, ja_stub.structured(d), 1, ""] for t, r, tags, s, d in HOMOPHONES]
+    info = import_yomitan(
+        ja_stub.write_zip(tmp_path / "h.zip", "JMdict [h]", term=rows), tmp_path / "d"
+    )
+    _, client, _ = make_app(tmp_path, with_dictionaries=False)
+    japanese.user_dictionaries = UserDictionaries(tmp_path / "d", [{**info, "enabled": True}], "ja")
+
+    def heads(**args):
+        data = client.get("/api/lookup", query_string={"q": "かえる", "lang": "ja", **args})
+        return [e["headword"] for e in data.get_json()["entries"]]
+
+    assert heads() == ["蛙", "帰る"]
+    assert heads(sentence="うちにかえる", start=3) == ["帰る", "蛙"]
+    # A start that does not point at the word, or is not a number, is ignored.
+    assert heads(sentence="うちにかえる", start=0) == ["蛙", "帰る"]
+    assert heads(sentence="うちにかえる", start="x") == ["蛙", "帰る"]
+    assert heads(sentence="うちにかえる", start=-1) == ["蛙", "帰る"]
+    assert heads(sentence="あ" * 301, start=0) == ["蛙", "帰る"]
+    assert heads(sentence="うちにかえる") == ["蛙", "帰る"]

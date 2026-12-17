@@ -247,6 +247,50 @@ async function showLanguageBoxes() {
   }
 }
 
+// ------------------------------------------------------------------ whisper
+
+function showWhisperSettings(cfg) {
+  const w = cfg.whisper;
+  if (!w) return;
+  $("set-whisper").checked = !!w.enabled;
+  $("set-whisper-model").value = w.model || "auto";
+  $("set-whisper-model").disabled = !w.enabled;
+  $("set-whisper-auto").checked = !!w.replace_auto;
+  $("set-whisper-auto").disabled = !w.enabled;
+  const device = w.device === "cuda" ? "uses your graphics card" : w.device === "cpu" ? "uses the processor" : "";
+  $("whisper-status").textContent = w.installed
+    ? "Whisper is installed" + (device ? " and " + device : "") + "."
+    : "Whisper is not installed yet.";
+  $("whisper-install").hidden = !!w.installed;
+}
+
+async function saveWhisperSettings() {
+  try {
+    current = await api("/api/settings", {
+      method: "PUT",
+      body: { whisper: { enabled: $("set-whisper").checked, model: $("set-whisper-model").value, replace_auto: $("set-whisper-auto").checked } },
+    });
+    showWhisperSettings(current);
+    toast("Saved.");
+  } catch (e) { toast(e.message, true); }
+}
+$("set-whisper").addEventListener("change", saveWhisperSettings);
+$("set-whisper-model").addEventListener("change", saveWhisperSettings);
+$("set-whisper-auto").addEventListener("change", saveWhisperSettings);
+
+$("whisper-install").addEventListener("click", async () => {
+  const button = $("whisper-install"), status = $("whisper-status");
+  button.disabled = true;
+  status.textContent = "Installing Whisper. This can take a few minutes…";
+  try {
+    const r = await api("/api/whisper/install", { method: "POST" });
+    status.textContent = r.message || (r.ok ? "Installed." : "Could not install.");
+    if (r.ok && r.restart) status.textContent += " Restart ytmine to use it.";
+    if (r.ok) button.hidden = true;
+  } catch (e) { status.textContent = e.message; }
+  button.disabled = false;
+});
+
 function afterLanguagesChanged() {
   onLanguagesChanged(current.languages);
   showDeckNames(current);
@@ -756,6 +800,7 @@ function showAllSettings(cfg) {
   showDeckNames(cfg);
   showOwnSettings(cfg);
   showLanguageBoxes();
+  showWhisperSettings(cfg);
 }
 
 (async () => {

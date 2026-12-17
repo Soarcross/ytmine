@@ -152,6 +152,8 @@
     if (!s) return;
     clearInterval(s.ticker);
     clearTimeout(s.statusTimer);
+    clearTimeout(s.transTimer);
+    s.transcribing = false;
     for (const [target, type, handler, capture] of s.listeners) target.removeEventListener(type, handler, capture);
     if (s.overlay) s.overlay.destroy();
     hideStatus(s);
@@ -180,8 +182,9 @@
       isPlaying: () => (video() ? !video().paused : null),
       pause: () => { ours(); video() && video().pause(); },
       play: () => { ours(); video() && video().play().catch(() => {}); },
-      lookup: (q, base) => ytmJson(
-        `/api/lookup?q=${encodeURIComponent(q)}${base ? `&base=${encodeURIComponent(base)}` : ""}&lang=${s.lang}`),
+      lookup: (q, base, ctx) => ytmJson(
+        `/api/lookup?q=${encodeURIComponent(q)}${base ? `&base=${encodeURIComponent(base)}` : ""}` +
+        `${ctx ? `&sentence=${encodeURIComponent(ctx.sentence)}&start=${ctx.start}` : ""}&lang=${s.lang}`),
       mine: async ({ from, to, target }) => {
         const card = await mineRange(s, { from, to }, target);
         return card ? { card } : { duplicate: true };
@@ -242,7 +245,51 @@
     s.listeners.push([{ removeEventListener: () => YTM_API.storage.onChanged.removeListener(onStorage) }, "", null, false]);
 
     s.ticker = setInterval(() => { hookVideo(); tick(s); }, 100);
-    showStatus(s, `ytmine: ${s.lines.length} lines ready. Hover a word, click it to mine.`, { autoHideMs: 4000 });
+    if (data.transcribing) {
+      s.transcribing = true;
+      showStatus(s, "ytmine is making captions…");
+      listen(s, document, "visibilitychange", () => { if (document.visibilityState === "visible") pollCaptions(s); });
+      pollCaptions(s);
+    } else {
+      showStatus(s, `ytmine: ${s.lines.length} lines ready. Hover a word, click it to mine.`, { autoHideMs: 4000 });
+    }
+  }
+
+  /** Live captions from Whisper: one request every 2 s while the tab is visible, nothing otherwise. */
+  async function pollCaptions(s) {
+    if (!s.transcribing || session !== s || s.transBusy || document.visibilityState !== "visible") return;
+    s.transBusy = true;
+    clearTimeout(s.transTimer);
+    let info = null;
+    try {
+      info = await ytmJson(`/api/transcript?video_id=${encodeURIComponent(s.id)}&from=${s.lines.length}`);
+    } catch (e) {
+      if (e && e.status === 412) { s.transcribing = false; hideStatus(s); }
+    }
+    s.transBusy = false;
+    if (session !== s || !s.transcribing) return;
+    if (info) {
+      if (info.lang && info.lang !== s.lang) { s.lang = info.lang; s.overlay.setLanguage(s.lang); }
+      const fresh = info.lines || [];
+      if (fresh.length) {
+        s.lines.push(...fresh);
+        s.starts.push(...fresh.map((l) => l.start));
+        s.overlay.addLines(fresh);
+      }
+      if (info.state === "done" || info.state === "error") {
+        s.transcribing = false;
+        if (info.code === "not_chinese") hideStatus(s); // not a language the user mines: stay quiet
+        else if (info.state === "error") showStatus(s, `ytmine: could not make captions${info.error ? ` (${info.error})` : ""}.`);
+        else showStatus(s, `ytmine: ${s.lines.length} lines ready.`, { autoHideMs: 4000 });
+        return;
+      }
+      const msg = info.state === "downloading_model" ? "ytmine is downloading the speech model (once)…"
+        : info.state === "running" && info.duration
+          ? `ytmine is making captions… ${Math.round((100 * (info.done_seconds || 0)) / info.duration)}%`
+          : "ytmine is making captions…";
+      showStatus(s, msg);
+    }
+    s.transTimer = setTimeout(() => pollCaptions(s), 2000);
   }
 
   const isAd = (s) => s.root.classList.contains("ad-showing");

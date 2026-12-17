@@ -166,7 +166,8 @@ def test_mining_with_ai_on_saves_the_sense(app_env):
     client, _, sent = app_env
     turn_on(client)
     card = mine_xuexi(client)
-    assert card["sense_state"] == "pending"
+    # The fake provider answers at once, so the thread may finish before the reply is built.
+    assert card["sense_state"] in ("pending", "done")
     card = wait_sense(client, card["id"])
     assert card["sense_state"] == "done"
     assert (

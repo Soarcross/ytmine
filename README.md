@@ -41,15 +41,23 @@ jieba's small segmentation library and the SudachiPy library come with the insta
 
 ## Screenshots
 
-Screenshots will go here before the first release.
+The video with ytmine's captions, the transcript with pinyin, and the cards mined so far:
 
-- Main view: `docs/screenshots/main.png` (video, transcript, card panel)
-- Pinyin and cloze: `docs/screenshots/cloze.png`
-- Anki card: `docs/screenshots/anki-card.png`
+![ytmine with a Chinese video, its transcript and the card panel](https://raw.githubusercontent.com/Soarcross/ytmine/main/docs/screenshots/main.png)
+
+Hovering a word on the video pauses it and shows the dictionary entry. Click the word to mine the line with that word blanked out:
+
+![The dictionary popup for 天花板 over the video](https://raw.githubusercontent.com/Soarcross/ytmine/main/docs/screenshots/cloze.png)
+
+The back of the vocabulary card in Anki:
+
+![An Anki card for 天花板 with its meaning and example sentence](https://raw.githubusercontent.com/Soarcross/ytmine/main/docs/screenshots/anki-card.png)
 
 ## Install
 
 You need Python 3.10 or newer and ffmpeg. ffmpeg is only used to cut the audio clips.
+
+Once ytmine is on PyPI (it is not yet): `pipx install ytmine`. Until then, use the GitHub route for your system below.
 
 ### Windows
 
@@ -197,6 +205,21 @@ Open Settings (the ⋯ menu, or "Card settings" above the card list) to switch c
 
 Under Settings > Screenshots, ytmine can add a still frame from the video to each new card. It downloads a small video-only copy (360p at most; a 21-minute talking-head video came to 8 MB) next to the audio, and takes the frame a second into the line. By default the bottom fifth of the picture is cut off, so subtitles burned into the video do not show the answer on a cloze card. Pictures are WebP (JPEG if your ffmpeg has no WebP encoder), 640 pixels wide. Cards mined while the video is still downloading get their picture when it arrives.
 
+### Captions with Whisper
+
+Some videos have no captions at all. ytmine can make its own with Whisper, a free speech recognizer that runs on your computer. Whisper is not part of the normal install, so ytmine stays small for people who don't need it, but it is worth adding if you often find videos without captions.
+
+To add it, open Settings > Languages and click Install Whisper, then quit and start ytmine again. On Windows with an NVIDIA graphics card, the button also installs the two NVIDIA libraries Whisper needs to use the card. To install it by hand instead:
+
+```bash
+pipx inject ytmine faster-whisper "av<17"   # installed with pipx
+pip install "faster-whisper>=1.1" "av<17"   # installed with pip, or pip install ".[whisper]" in a clone
+```
+
+When you load a video without captions, the transcript fills in while you watch, and the status line shows how far Whisper has got. The first time, ytmine downloads the speech model from Hugging Face (about 0.5 GB for the small model, 1.6 GB for the best one); after that nothing leaves your computer. With an NVIDIA card it uses the best model, and an 11-minute video was fully transcribed 26 seconds after clicking Load, with the first lines after 15. Without one it uses the small model on the processor, which takes roughly 3 to 4 seconds per minute of video on a recent laptop. The lines are saved, so loading the video again is instant.
+
+Whisper usually does better than YouTube's auto-captions. Tick "Also use Whisper instead of YouTube's auto-captions" in the same settings to use it for those videos too. Subtitles written by the uploader are always kept as they are. Whisper still mishears words, especially over loud music, and you can fix a line with the pencil as usual.
+
 ### Meanings that fit the sentence (optional AI)
 
 A dictionary lists every meaning of a word in a fixed order, so a card would otherwise lead with the first one. Under Settings > Meanings you can connect an AI that picks the meaning used in your sentence, the reading used there, and the hint for the cloze blank. It is off until you set it up.
@@ -333,7 +356,7 @@ If ytmine is not running and you have not turned on `ytmine --browser-start`, th
 ## FAQ
 
 Which videos work?
-Any public video spoken in Mandarin or Japanese (as far as you switched them on) that has manual subtitles or auto-captions in that language. Videos in other languages are refused even when YouTube offers machine-translated captions for them, because those are a translation and not what is said. Age-restricted, private and members-only videos will not load. Subtitles that are part of the picture (burned in) cannot be read; the video needs a real caption track.
+Any public video spoken in Mandarin or Japanese (as far as you switched them on) that has manual subtitles or auto-captions in that language. Videos in other languages are refused even when YouTube offers machine-translated captions for them, because those are a translation and not what is said. Age-restricted, private and members-only videos will not load. Subtitles that are part of the picture (burned in) cannot be read. A video with no caption track works if you add Whisper (see Captions with Whisper).
 
 The video says "This video is unavailable".
 The owner has blocked it from playing outside YouTube. ytmine switches to the audio it downloaded, so the transcript, hotkeys and mining still work; you just don't see the picture.
@@ -360,7 +383,7 @@ Does it work for other languages?
 Mandarin and Japanese only. Word segmentation, readings and cloze live in `src/ytmine/lang/`, behind a small interface, so adding a language is a contained change. See CONTRIBUTING.md.
 
 What does it send over the network?
-Three things, plus one you can add. yt-dlp talks to YouTube to fetch subtitles and audio (and a small video copy if you turn screenshots on), and your browser loads the YouTube player (from youtube-nocookie.com) to play the video. When you switch a language on, ytmine also downloads its data into your cache directory: for Mandarin the CC-CEDICT dictionary (about 4 MB) from mdbg.net, which is re-checked about every three months, and for Japanese the Sudachi word data (about 41 MB) from PyPI. The Japanese dictionaries you tick in the setup (JMdict and KANJIDIC by default, from GitHub) are downloaded once and kept. If a download fails, ytmine works without that data and tries again later. The optional Send to Anki button talks to AnkiConnect on localhost. If you set up an AI provider under Settings > Meanings, each mined sentence and its word go to that provider; with Ollama or LM Studio that stays on your computer. There is no analytics, telemetry or update check. The server only listens on 127.0.0.1 and rejects requests from other websites. The one exception is the browser extension you pair with it (see above), which has to present the pairing token.
+Three things, plus one you can add. yt-dlp talks to YouTube to fetch subtitles and audio (and a small video copy if you turn screenshots on), and your browser loads the YouTube player (from youtube-nocookie.com) to play the video. When you switch a language on, ytmine also downloads its data into your cache directory: for Mandarin the CC-CEDICT dictionary (about 4 MB) from mdbg.net, which is re-checked about every three months, and for Japanese the Sudachi word data (about 41 MB) from PyPI. The Japanese dictionaries you tick in the setup (JMdict and KANJIDIC by default, from GitHub) are downloaded once and kept. If a download fails, ytmine works without that data and tries again later. The optional Send to Anki button talks to AnkiConnect on localhost. If you add Whisper, it downloads its speech model from Hugging Face once. If you set up an AI provider under Settings > Meanings, each mined sentence and its word go to that provider; with Ollama or LM Studio that stays on your computer. There is no analytics, telemetry or update check. The server only listens on 127.0.0.1 and rejects requests from other websites. The one exception is the browser extension you pair with it (see above), which has to present the pairing token.
 
 ## Personal study use only
 

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import importlib
 import importlib.metadata
+import shutil
 import subprocess
 import sys
 import threading
@@ -15,6 +16,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 TIMEOUT_SECONDS = 180
+WHISPER_TIMEOUT_SECONDS = 1800  # the CUDA libraries are well over a gigabyte
+WHISPER_COMMAND = "pip install faster-whisper"
 MANUAL_COMMAND = "pip install -U yt-dlp"
 PIPX_COMMAND = "pipx runpip ytmine install -U yt-dlp"
 _lock = threading.Lock()
@@ -66,7 +69,7 @@ def _command() -> list[str]:
     return [python_for_pip(), "-m", "pip", "install", "--upgrade", "yt-dlp"]
 
 
-def _run(command: list[str]) -> subprocess.CompletedProcess:
+def _run(command: list[str], timeout: int = TIMEOUT_SECONDS) -> subprocess.CompletedProcess:
     kwargs: dict = {}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
@@ -74,7 +77,7 @@ def _run(command: list[str]) -> subprocess.CompletedProcess:
         command,
         capture_output=True,
         text=True,
-        timeout=TIMEOUT_SECONDS,
+        timeout=timeout,
         stdin=subprocess.DEVNULL,
         **kwargs,
     )
@@ -131,5 +134,46 @@ def update_ytdlp() -> UpdateResult:
         else:
             message = f"yt-dlp is already up to date ({new or old or 'unknown'})."
         return UpdateResult(True, message, old, new, changed, restart=changed)
+    finally:
+        _lock.release()
+
+
+def whisper_packages() -> list[str]:
+    """What to install for speech recognition. On Windows with an NVIDIA GPU, also the CUDA 12
+    libraries CTranslate2 loads (they are not bundled with it there)."""
+    packages = ["faster-whisper>=1.1", "av<17"]  # av 17+ breaks its audio decoding
+    if sys.platform == "win32" and shutil.which("nvidia-smi"):
+        packages += ["nvidia-cublas-cu12", "nvidia-cudnn-cu12==9.*"]
+    return packages
+
+
+def install_whisper() -> UpdateResult:
+    """Install faster-whisper with pip. Callers should check `busy()` first."""
+    if not _lock.acquire(blocking=False):
+        return UpdateResult(False, "An install or update is already running.")
+    try:
+        packages = whisper_packages()
+        command = [python_for_pip(), "-m", "pip", "install", "--upgrade", *packages]
+        manual = f"pip install {' '.join(repr(p) if '*' in p or '>' in p else p for p in packages)}"
+        try:
+            proc = _run(command, timeout=WHISPER_TIMEOUT_SECONDS)
+        except subprocess.TimeoutExpired:
+            return UpdateResult(
+                False,
+                "The install took too long and was stopped. Check your internet connection "
+                f"and try again, or run: {manual}",
+            )
+        except OSError as exc:
+            return UpdateResult(False, f"Could not start pip ({exc}). Run this instead: {manual}")
+        if proc.returncode != 0:
+            output = f"{proc.stdout or ''}\n{proc.stderr or ''}"
+            tail = (output.strip().splitlines() or ["no details"])[-1][:200]
+            return UpdateResult(False, f"pip failed: {tail}. You can run it yourself: {manual}")
+        return UpdateResult(
+            True,
+            "Speech recognition is installed. Quit ytmine and start it again to use it.",
+            changed=True,
+            restart=True,
+        )
     finally:
         _lock.release()

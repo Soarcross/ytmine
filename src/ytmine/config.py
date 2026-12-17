@@ -34,6 +34,8 @@ DECK_SPLITS = ("none", "channel", "video")
 CLOZE_LAYOUTS = ("single", "multi")  # one sentence per note, or one note per word
 MAX_CLOZE_SENTENCES = 12
 DEFAULT_AI = {"enabled": False, "provider": "", "base_url": "", "model": "", "api_key": ""}
+WHISPER_MODELS = ("auto", "small", "medium", "large-v3-turbo")
+DEFAULT_WHISPER = {"enabled": True, "model": "auto", "replace_auto": False}
 DEFAULT_CUSTOM_SEND = {"enabled": False, "model": "", "deck": "", "fields": {}}
 LANGUAGE_CODES = ("zh", "ja")
 DEFAULT_DECK_NAMES = {"zh": "ytmine Mandarin", "ja": "ytmine Japanese"}
@@ -65,6 +67,8 @@ class Settings:
     screenshot_crop: bool = True  # cut off the bottom, where burned-in subtitles would give it away
     # An optional AI provider that picks the dictionary sense that fits the sentence.
     ai: dict = field(default_factory=lambda: dict(DEFAULT_AI))
+    # Optional local speech recognition for videos with no captions (needs faster-whisper).
+    whisper: dict = field(default_factory=lambda: dict(DEFAULT_WHISPER))
     # Send to Anki into a note type the user already has, instead of ytmine's own .apkg.
     # This one is for Chinese; `custom_sends` has the other languages.
     custom_send: dict = field(default_factory=lambda: dict(DEFAULT_CUSTOM_SEND, fields={}))
@@ -73,6 +77,10 @@ class Settings:
     dictionaries: list = field(default_factory=list)
     config_file: Path | None = None  # where changes made in the web UI are saved
     token_file: Path | None = None  # the extension pairing token (None: kept in memory only)
+
+    @property
+    def whisper_models_dir(self) -> Path:
+        return self.cache_dir / "whisper-models"
 
     @property
     def media_dir(self) -> Path:
@@ -185,6 +193,14 @@ class Settings:
             for key, default in DEFAULT_AI.items():
                 if isinstance(data["ai"].get(key), type(default)):
                     self.ai[key] = data["ai"][key]
+        if isinstance(data.get("whisper"), dict):
+            given = data["whisper"]
+            if isinstance(given.get("enabled"), bool):
+                self.whisper["enabled"] = given["enabled"]
+            if isinstance(given.get("replace_auto"), bool):
+                self.whisper["replace_auto"] = given["replace_auto"]
+            if given.get("model") in WHISPER_MODELS:
+                self.whisper["model"] = given["model"]
         if isinstance(data.get("custom_send"), dict):
             self.custom_send = _read_custom_send(data["custom_send"])
         for lang, given in (data.get("custom_sends") or {}).items():
@@ -225,6 +241,7 @@ class Settings:
             screenshots=self.screenshots,
             screenshot_crop=self.screenshot_crop,
             ai=self.ai,
+            whisper=self.whisper,
             custom_send=self.custom_send,
             custom_sends=self.custom_sends,
             deck_names=self.deck_names,

@@ -201,3 +201,16 @@ def test_cli_browser_start(tmp_path, monkeypatch, capsys):
     nowhere = Places("Linux", tmp_path / "empty", {})
     monkeypatch.setattr(launcher.Places, "here", classmethod(lambda cls: nowhere))
     assert cli.main(["--browser-start", "on"]) == 1
+
+
+def test_store_ids_are_allowed_next_to_the_unpacked_id(monkeypatch):
+    monkeypatch.setattr(nativehost, "STORE_EXTENSION_IDS", ("a" * 32, "b" * 32))
+    chrome = json.loads(nativehost._manifest(Path("host.bat"), firefox=False))
+    for extension_id in (nativehost.CHROME_EXTENSION_ID, "a" * 32, "b" * 32):
+        assert f"chrome-extension://{extension_id}/" in chrome["allowed_origins"]
+    assert len(chrome["allowed_origins"]) == 3
+
+
+def test_every_listed_store_id_looks_like_an_extension_id():
+    for extension_id in nativehost.STORE_EXTENSION_IDS:
+        assert len(extension_id) == 32 and extension_id.isalpha() and extension_id.islower()

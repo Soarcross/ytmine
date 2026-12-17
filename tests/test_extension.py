@@ -136,3 +136,9 @@ def test_the_popup_and_the_page_read_furigana_notation_the_same_way():
 
 def test_the_manifest_description_covers_both_languages(manifest):
     assert "Japanese" in manifest["description"] and "Mandarin" not in manifest["description"]
+
+
+def test_whisper_controls_exist_in_the_page():
+    page = (STATIC / "index.html").read_text(encoding="utf-8")
+    for element_id in ("set-whisper", "set-whisper-model", "whisper-status", "whisper-install"):
+        assert f'id="{element_id}"' in page
