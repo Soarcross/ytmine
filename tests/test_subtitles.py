@@ -163,3 +163,82 @@ def test_join_span_adds_commas_only_where_needed():
 def test_sentence_opener_wins_over_a_dangling_ending():
     cues = [Cue(0, 3, "我买的机票是早上9点多的"), Cue(3, 5, "所以我得一大早就出门")]
     assert texts(clean_unpunctuated(cues)) == ["我买的机票是早上9点多的", "所以我得一大早就出门"]
+
+
+def test_a_long_japanese_cue_is_cut_into_sentences_with_shared_time():
+    text = (
+        "そうですね。ま、一応もうひがカタカナも全部あの決まった数しかないんで、発音もそれだけの数かないんで、"
+        "ま、それはちゃんとパーフェクトに覚えておけば、ま、あの、これからずっと学習していく上でもうずっと同じものを繰り返して使うだけなんで"
+    )
+    vtt = f"WEBVTT\n\n00:02:18.200 --> 00:02:32.309\n{text}\n"
+    lines = clean_cues(parse_vtt(vtt))
+    assert len(lines) > 3
+    assert all(6 <= len(line.text) <= 36 for line in lines)
+    assert "".join(line.text for line in lines) == text
+    assert lines[0].text == "そうですね。"
+    assert lines[0].start == 138.2 and lines[-1].end == 152.309
+    assert all(a.end == b.start for a, b in zip(lines, lines[1:], strict=False))
+
+
+def test_lines_within_the_limit_are_left_alone():
+    vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:03.000\n我今天很忙。你呢？\n"
+    assert [line.text for line in clean_cues(parse_vtt(vtt))] == ["我今天很忙。你呢？"]
+
+
+def test_english_in_japanese_auto_captions_keeps_its_spaces():
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:00.160 --> 00:00:01.069\n \n"
+        "How<00:00:00.359><c>long</c><00:00:00.640><c>does</c><00:00:00.799><c>it</c>\n\n"
+        "00:00:01.069 --> 00:00:01.079\nHowlongdoesit\n \n\n"
+        "00:00:01.079 --> 00:00:02.110\nHowlongdoesit\nrealistically<00:00:01.760><c>take</c>\n"
+    )
+    assert [line.text for line in clean_cues(parse_vtt(vtt), merge=False)] == [
+        "How long does it",
+        "realistically take",
+    ]
+
+
+def test_a_long_line_without_punctuation_is_cut_between_words():
+    words = [
+        "これから",
+        "ずっと",
+        "学習",
+        "して",
+        "いく",
+        "上",
+        "で",
+        "もう",
+        "ずっと",
+        "同じ",
+        "もの",
+        "を",
+        "繰り返し",
+        "て",
+        "使う",
+        "だけ",
+        "なん",
+        "で",
+    ] * 2
+    text = "".join(words)
+    vtt = f"WEBVTT\n\n00:00:01.000 --> 00:00:09.000\n{text}\n"
+    lines = clean_cues(parse_vtt(vtt), segment=lambda t: _tokens_of(t, words))
+    assert len(lines) > 1 and "".join(line.text for line in lines) == text
+    ends, at = set(), 0
+    for word in words:
+        at += len(word)
+        ends.add(at)
+    at = 0
+    for line in lines[:-1]:
+        at += len(line.text)
+        assert at in ends
+
+
+def _tokens_of(text, words):
+    """Split `text` into the given words (it is made of them, in order, possibly a slice)."""
+    out = []
+    for word in words:
+        if text.startswith(word):
+            out.append(word)
+            text = text[len(word) :]
+    return out + ([text] if text else [])

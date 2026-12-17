@@ -731,6 +731,7 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
                 continues_after=lang.continues_after,
                 starts_sentence=lang.starts_sentence,
                 comma=lang.comma,
+                segment=lang.segment,
             )
             if not lines:
                 return error(

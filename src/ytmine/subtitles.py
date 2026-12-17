@@ -15,6 +15,7 @@ import html
 import re
 from bisect import bisect_right
 from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass
 
 
@@ -81,12 +82,24 @@ _CLOSERS = "”’」』）)\"'"
 _CONTINUATION = "，、,；;：:—-"
 
 
+# A word-timing tag between two English words. YouTube's Japanese auto-captions write the
+# speaker's English as "How<00:00:00.359><c>long</c>" with no spaces, so the tag is the gap.
+_WORD_GAP_RE = re.compile(
+    r"(?<=[A-Za-z0-9'.,!?])(?:</c>)?<\d{2}:\d{2}:\d{2}\.\d{3}><c>(?=[A-Za-z0-9])"
+)
+
+
 def _clean_line(raw: str) -> str:
-    text = _TAG_RE.sub("", raw)
+    text = _WORD_GAP_RE.sub(" ", raw)
+    text = _TAG_RE.sub("", text)
     text = html.unescape(text)
     text = text.replace(" ", " ").replace("​", "")
     text = re.sub(r"\s+", " ", text).strip()
     return re.sub(r"^>>\s*", "", text)
+
+
+def _key(text: str) -> str:
+    return text.replace(" ", "")
 
 
 def _is_sound_cue(text: str) -> bool:
@@ -125,8 +138,10 @@ def _dedupe_rolling(cues: list[Cue], rolling_gap: float) -> list[Line]:
         raw = [part for part in raw if part and not _is_sound_cue(part)]
         contiguous = prev_end is not None and cue.start - prev_end <= rolling_gap
         tiny = cue.end - cue.start < 0.1
+        # Compared without spaces: the repeat of a line can lack the spaces its timed copy had.
+        seen = {_key(p) for p in prev_lines}
         fresh = (
-            [p for p in raw if p not in prev_lines]
+            [p for p in raw if _key(p) not in seen]
             if contiguous and (len(raw) > 1 or tiny)
             else raw
         )
@@ -278,6 +293,7 @@ def clean_cues(
     short_chars: int = 12,
     rebuild_max_chars: int = 40,
     comma: str = "，",
+    segment: Callable[[str], list[str]] | None = None,
 ) -> list[Line]:
     """Turn raw cues into clean lines.
 
@@ -307,8 +323,80 @@ def clean_cues(
             max_chars=max_chars,
             min_chars=min_chars,
         )
+    if merge:
+        lines = _split_long(lines, max_chars, segment)
     _fix_overlaps(lines)
     return lines
+
+
+_SPLIT_TARGET = 36  # pieces of a split line stay at or under this many characters
+_SPLIT_MIN = 6  # and never get shorter than this
+
+
+def _split_long(
+    lines: list[Line], limit: int, segment: Callable[[str], list[str]] | None = None
+) -> list[Line]:
+    """Cut lines longer than `limit` characters into shorter ones.
+
+    Japanese auto-captions in particular come as cues of 10 to 15 seconds and over 100
+    characters, which fill the screen and make cards of several sentences. Cuts go after
+    a sentence end, else after a comma, else at a space, else between two words (from
+    `segment`, the language's tokenizer), as near the middle as possible.
+    The cues carry no word timings, so each piece gets time in proportion to its length.
+    """
+    out: list[Line] = []
+    for line in lines:
+        if len(line.text) <= limit:
+            out.append(line)
+            continue
+        pieces = _cut(line.text, segment)
+        total = sum(len(_key(t)) for t in pieces) or 1
+        start, span = line.start, line.end - line.start
+        for i, text in enumerate(pieces):
+            end = line.end if i == len(pieces) - 1 else start + span * len(_key(text)) / total
+            out.append(Line(round(start, 3), round(end, 3), text))
+            start = end
+    return out
+
+
+def _cut(text: str, segment: Callable[[str], list[str]] | None = None) -> list[str]:
+    if len(text) <= _SPLIT_TARGET:
+        return [text]
+    middle = len(text) / 2
+    for marks in (_SENTENCE_END, _CONTINUATION, " "):
+        cuts = [
+            i + 1
+            for i, ch in enumerate(text)
+            if ch in marks and _SPLIT_MIN <= i + 1 <= len(text) - _SPLIT_MIN
+        ]
+        # Keep closing quotes and brackets with the sentence they close.
+        cuts = [c + len(text[c:]) - len(text[c:].lstrip(_CLOSERS)) for c in cuts]
+        cuts = [c for c in cuts if c <= len(text) - _SPLIT_MIN]
+        if cuts:
+            at = min(cuts, key=lambda c: abs(c - middle))
+            break
+    else:
+        at = _word_boundary(text, segment) or int(middle)
+    left, right = text[:at].strip(), text[at:].strip()
+    return _cut(left, segment) + _cut(right, segment)
+
+
+def _word_boundary(text: str, segment: Callable[[str], list[str]] | None) -> int | None:
+    """The offset between two words nearest the middle of `text`, or None."""
+    if segment is None:
+        return None
+    try:
+        tokens = segment(text)
+    except Exception:  # a tokenizer problem must not stop the captions from loading
+        return None
+    if "".join(tokens) != text:
+        return None
+    offsets, at = [], 0
+    for token in tokens[:-1]:
+        at += len(token)
+        if _SPLIT_MIN <= at <= len(text) - _SPLIT_MIN:
+            offsets.append(at)
+    return min(offsets, key=lambda c: abs(c - len(text) / 2)) if offsets else None
 
 
 # ---------------------------------------------------------------------------
