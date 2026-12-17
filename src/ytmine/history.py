@@ -129,7 +129,9 @@ class History:
             if card is None:
                 return None
             self._count(card, -1)
-            card.update(changes, modified_at=time.time())
+            # Always after the last export: a coarse clock can give both the same time.
+            modified = max(time.time(), (card.get("exported_at") or 0) + 0.001)
+            card.update(changes, modified_at=modified)
             self._count(card, 1)
             self._save()
             return dict(card)

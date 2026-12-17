@@ -112,3 +112,14 @@ def test_card_key_does_not_change_chinese_keys():
 
     assert card_key("你好，世界！", "zh") == sentence_key("你好，世界！")
     assert card_key("你好", "ja") == "ja:" + sentence_key("你好")
+
+
+def test_an_edit_in_the_same_clock_tick_as_the_export_still_counts(tmp_path, monkeypatch):
+    """Windows clocks can give two moments the same time."""
+    monkeypatch.setattr("ytmine.history.time.time", lambda: 1000.0)
+    history = History(tmp_path / "mined_history.json")
+    history.add(card())
+    history.mark_exported(["v_1000"])
+    assert history.unexported() == []
+    history.update("v_1000", {"english": "changed"})
+    assert [c["id"] for c in history.unexported()] == ["v_1000"]
