@@ -6,7 +6,6 @@ import argparse
 import logging
 import os
 import platform
-import shutil
 import socket
 import sys
 import threading
@@ -159,7 +158,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--clear-cache",
         action="store_true",
-        help="delete downloaded audio and subtitles, then exit",
+        help="delete downloaded audio, video and subtitles (the dictionaries stay), then exit",
     )
     parser.add_argument(
         "--show-token",
@@ -204,8 +203,10 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
 
     if args.clear_cache:
-        shutil.rmtree(settings.cache_dir, ignore_errors=True)
-        print(f"Cleared {settings.cache_dir}")
+        from ytmine import cache
+
+        cache.clear(settings.cache_dir)
+        print(f"Cleared downloads in {settings.cache_dir} (the dictionaries were kept)")
         return 0
 
     if args.show_token:
@@ -266,6 +267,16 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_browser:
         threading.Timer(0.8, webbrowser.open, args=(url,)).start()
     instance.record(port)
+
+    def prune_cache():
+        from ytmine import cache
+
+        try:
+            cache.prune(settings.cache_dir)
+        except Exception:
+            logging.getLogger(__name__).exception("Could not clean the cache")
+
+    threading.Thread(target=prune_cache, daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

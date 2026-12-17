@@ -245,7 +245,7 @@ If you used Send to Anki before, those notes were added one by one with random I
 | Mined history and cards | `mined_history.json` in your user data directory |
 | Audio clips, screenshots, exported decks | `media/` and `exports/` in the same directory |
 | Imported dictionaries | `dictionaries/` in the same directory |
-| Downloaded audio, video for screenshots, subtitles, the CC-CEDICT dictionary, the Japanese word data, cached AI answers and `ytmine.log` | your user cache directory (`ytmine --clear-cache` deletes it) |
+| Downloaded audio, video for screenshots, subtitles, the CC-CEDICT dictionary, the Japanese word data, cached AI answers and `ytmine.log` | your user cache directory (ytmine removes downloads for videos you have not opened in 14 days, and keeps the total under 1 GB; `ytmine --clear-cache` removes all downloads but keeps the dictionaries) |
 | Caption corrections, words marked as known | `caption_fixes.json` and `known_words.json` in your user data directory |
 | Optional settings, extension pairing token | `config.json`, `pairing_token` and, while ytmine runs, `server.json` in your user config directory |
 

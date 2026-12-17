@@ -19,7 +19,7 @@ from urllib.parse import urlsplit
 import platformdirs
 from flask import Flask, Response, abort, jsonify, request, send_file, send_from_directory
 
-from ytmine import ai, ankiconnect, catalog, clips, customsend, export
+from ytmine import ai, ankiconnect, cache, catalog, clips, customsend, export
 from ytmine.config import (
     CLOZE_LAYOUTS,
     DECK_SPLITS,
@@ -601,6 +601,17 @@ def create_app(settings: Settings | None = None, services: Services | None = Non
                 video.originals[i] = line.text
                 line.text = fixed
         current["video"] = video
+        cache.touch(settings.cache_dir, data.video_id)
+
+        def prune_cache():
+            loaded = current.get("video")  # may be another video by the time this runs
+            keep = {data.video_id} | ({loaded.data.video_id} if loaded else set())
+            try:
+                cache.prune(settings.cache_dir, keep=keep)
+            except Exception:
+                logging.getLogger(__name__).exception("Could not clean the cache")
+
+        threading.Thread(target=prune_cache, daemon=True).start()
         threading.Thread(target=fetch_audio_in_background, args=(video,), daemon=True).start()
         if settings.screenshots:
             start_video_download(video)
